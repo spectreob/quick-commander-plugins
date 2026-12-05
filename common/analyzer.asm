@@ -1,0 +1,159 @@
+; SPDX-License-Identifier: MIT (see LICENSE)
+;
+; The AY analyzer and the position bar of a music plugin's view: Frame
+; plays the frame's quarks and draws the analyzer's 31 bars on lines 19 and 20 and the position's mark on line 21
+; (cells 24..31: the right panel's bottom). The player gives Play, setup (bit 7 set at each loop point),
+; CurrentPosition, noteTable and isTurboSound; the view sets PositionListAt and positionCountAt (its format part's
+; ShowFormat) and quarksPerFrame.
+
+; Frame: the frame's quarks played at once after the frame's interrupt (playQuarks: computed and written in the same
+; frame), then the analyzer and the position bar (drawAnalyzer). Out: CF the loop point passed with the looping off
+; (the view's next file).
+Frame
+        call playQuarks
+        push af
+        call drawAnalyzer
+        pop af
+        ret
+
+drawAnalyzer
+        call readAyRegisters
+        jr readAyDone
+
+; readAyRegisters reads the AY chosen (PTSPlay: the first, or the second for TurboSound) to analyzerTones: its
+; registers 0..10, the tones, the noise and the mixer, the volumes (analyzerVolumes).
+readAyRegisters
+        ld hl,analyzerTones
+        xor a
+readAyRegister
+        ld bc,ports.AyRegister
+        out (c),a
+        ini
+        inc a
+        cp AyVolumeC+1
+        jr c,readAyRegister
+        ret
+readAyDone
+        call ClearDots          ;the analyzer cleared
+
+PositionPattern equ $+1
+        ld a,#AA                ;the position bar (0: none, FXM's)
+        call PositionBorder
+        ld hl,(CurrentPosition)
+PositionListAt equ $+1
+        ld de,0                 ;(ShowFormat's: the format part's)
+        or a
+        sbc hl,de               ;HL = the position number
+        jr c,positionDrawn      ;before the list (Init's; never once played): no mark
+PositionCountAt equ $+1
+        ld a,(0)                ;(ShowFormat's)
+        dec a                   ;the positions less 1, 1 for 1 or 2; 0: #FF (no division by 0)
+        jr nz,positionCounted
+        inc a
+positionCounted
+        include "../common/position.asm"
+positionDrawn
+        di
+        call calcAnalyzer
+        ld a,(IsTurboSound)     ;TurboSound: the second AY's channels on the same bars
+        or a
+        jr z,analyzed
+        ld bc,ports.AyRegister
+        ld a,#FE                ;the second AY
+        out (c),a
+        call readAyRegisters
+        call calcAnalyzer
+        ld bc,ports.AyRegister
+        ld a,#FF                ;the first again
+        out (c),a
+analyzed
+        ei
+        include "../common/analyzer-bars.asm"
+
+; playQuarks plays the frame's quarks (quarksPerFrame: 3 fast, f). Out: CF the loop point passed with looping off
+; (Bulba's players set setup's bit 7 at each loop point; bit 0 no looping).
+playQuarks
+        ld a,(quarksPerFrame)
+        ld b,a
+nextQuark
+        push bc
+        call Play
+        pop bc
+        djnz nextQuark
+        ld a,(Setup)
+        cpl
+        and #81                 ;(NC)
+        ret nz
+        scf
+        ret
+
+        include "../common/position-border.asm"
+
+; calcAnalyzer puts the notes of channels A, B, C (tones and volumes at analyzerTones, analyzerVolumes, read from the AY
+; by readAyRegisters: two AYs for TurboSound) on the bars: bar g (0..31) for the notes 3g..3g+2 of the note table, a
+; tone's high byte taken as the AY takes it, 4 bits (analyzeChannel).
+analyzerTones equ Bars+#90
+analyzerVolumes equ analyzerTones+AyVolumeA
+calcAnalyzer
+        ld bc,(analyzerTones)
+        ld a,(analyzerVolumes)
+        call analyzeChannel
+        ld bc,(analyzerTones+2)
+        ld a,(analyzerVolumes+1)
+        call analyzeChannel
+        ld bc,(analyzerTones+4)
+        ld a,(analyzerVolumes+2)
+analyzeChannel
+        and #F
+        ret z
+        dec a
+        ret z                   ;volume 0 or 1: nothing to show
+        push af
+        ld a,b
+        and #F                  ;the tone's high byte as the AY takes it: PTSPlay writes PT2's with more bits, which a
+        ld b,a                  ;YM2149 reads back
+        xor a                   ;A = pos: the bars whose last note is lower than BC's (31 at most): halves of 16, 8,
+        ld d,16                 ;4, 2, 1 bars (D)
+searchHalf                      ;T[g], the last of bar g's 3 notes, at noteTable+6g+4: T[pos+D-1] at
+        ld e,a                  ;noteTable-2+6(pos+D), in one page (pos+D 1..31)
+        add a,d
+        ld l,a
+        add a,a
+        add a,l
+        add a,a
+        add a,low (NoteTable-2)
+        ld l,a
+        ld h,high (NoteTable-2+6)
+        ld a,(hl)
+        inc l
+        ld h,(hl)
+        ld l,a
+        scf
+        sbc hl,bc               ;NC: T[pos+D-1] > BC, a lower note
+        ld a,e
+        jr c,searchedHalf
+        add a,d
+searchedHalf
+        srl d
+        jr nz,searchHalf
+        assert high (NoteTable-2+6) == high (NoteTable-2+6*31+1)
+        cp BarsShown            ;the top bar's notes (A-8..B-8) on the one below it: it isn't drawn
+        jr c,barFound
+        dec a
+barFound
+        pop bc                  ;B = volume - 1
+        add a,a
+        add a,a
+        ld h,high Bars
+        ld l,a
+        ld (hl),b
+        inc l
+        ld a,(hl)
+        cp b
+        ret nc
+        inc b
+        inc b
+        ld (hl),b               ;a new peak
+        inc l
+        ld (hl),PeakHold
+        ret
