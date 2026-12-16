@@ -1,7 +1,10 @@
 # Quick Commander plugins
 
+English | [Русский](README_rus.md)
+
 This folder holds the sources of the plugins that come with Quick Commander 4.10, and the description of the plugin
-interface for those who want to write their own.
+interface for those who want to write their own. Each release's sources are also published at
+https://github.com/spectreob/quick-commander-plugins.
 
 A plugin is a small program that QC runs when you press Enter on a file. When it finishes, you are back in QC with
 the same panels, the cursor on the same file.
