@@ -1,12 +1,12 @@
 # Quick Commander's plugins: build them, run their tests.
 
+export GOFLAGS := env("GOFLAGS", "") + " -trimpath"
+
 # sjasmplus (1.24 or newer): the one given in SJASMPLUS, else from PATH
 sjasmplus := env("SJASMPLUS", `command -v sjasmplus || true`)
 
 # build all the plugins into out/, made anew, their symbols, listings and SLDs beside (the tests', the coverage's): each folder
-# with its <folder>.asm a plugin (common/ and testkit/ none),
-# a folder's LINKS its links (each line a key: an empty file KEY.PLUGIN, the plugin the file its <folder>.asm's savebin
-# writes: pts/LINKS's PT3._PT, PT2._PT and VT2._PT to the PT3, PT2 and VT2 player _PT)
+# with its <folder>.asm a plugin (common/ and testkit/ none).
 build:
     #!/usr/bin/env sh
     set -e
@@ -21,13 +21,8 @@ build:
         [ -f "$p/$p.asm" ] || continue
         "{{sjasmplus}}" --nologo --msg=war --outprefix=out/ --sym="out/$p.sym" --lst="out/$p.lst" \
             --sld="out/$p.sld" --fullpath=rel "$p/$p.asm"
-        if [ -f "$p/LINKS" ]; then
-            P=$(sed -n 's/^[[:space:]]*savebin[[:space:]]*"\([^"]*\)".*/\1/p' "$p/$p.asm")
-            [ -n "$P" ] && [ "$(printf '%s\n' "$P" | wc -l)" -eq 1 ] ||
-                { echo "$p/$p.asm: a plugin with LINKS writes one file (savebin)" >&2; exit 1; }
-            while read -r e; do : > "out/$e.$P"; done < "$p/LINKS"
-        fi
     done
+    cp MENU.INI USER.INI out/
     ls -l out
 
 # run the plugins' tests: the plugins built (just build), then go test (Go 1.26 or newer) on the kit's host (testkit),

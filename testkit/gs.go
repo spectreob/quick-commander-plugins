@@ -50,6 +50,27 @@ type GS struct {
 // NewGS is a basic General Sound: 128K (3 pages, 112K for modules), its commands at once.
 func NewGS() *GS { return &GS{Pages: 3, Total: 112 * 1024} }
 
+// Read and Write are the status, command and data ports.
+func (g *GS) Read(port byte, ticks uint64) byte {
+	switch port {
+	case 0xBB:
+		return g.state(ticks)
+	case 0xB3:
+		return g.readData()
+	default:
+		return 0xFF
+	}
+}
+
+func (g *GS) Write(port, value byte) {
+	switch port {
+	case 0xBB:
+		g.writeCommand(value)
+	case 0xB3:
+		g.writeData(value)
+	}
+}
+
 func (g *GS) state(ticks uint64) byte {
 	g.ticks = ticks
 	if g.command && !g.packet && ticks >= g.busy {

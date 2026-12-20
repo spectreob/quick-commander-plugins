@@ -7,14 +7,35 @@
 ; ShowFormat) and quarksPerFrame.
 
 ; Frame: the frame's quarks played at once after the frame's interrupt (playQuarks: computed and written in the same
-; frame), then the analyzer and the position bar (drawAnalyzer). Out: CF the loop point passed with the looping off
-; (the view's next file).
+; frame), then the analyzer and the position bar (drawAnalyzer). Out: CF the song's end: the loop point passed with the
+; looping off, or SilenceFrames with every channel's volume 0 after a sound since the start (the view: the next file,
+; with the looping from the beginning).
 Frame
         call playQuarks
         push af
+        xor a
+        ld (frameLoud),a
         call drawAnalyzer
         pop af
+        ret c
+        ld a,(frameLoud)
+        or a
+        jr z,frameQuiet
+        ld (Heard),a
+        ld hl,0
+        ld (silentFrames),hl
         ret
+frameQuiet
+        ld a,(Heard)
+        or a
+        ret z                   ;no sound yet: a quiet start isn't the end
+        ld hl,(silentFrames)
+        inc hl
+        ld (silentFrames),hl
+        ld de,-SilenceFrames
+        add hl,de
+        ret
+SilenceFrames   equ 250         ;5 s
 
 drawAnalyzer
         call readAyRegisters
@@ -95,6 +116,17 @@ nextQuark
 analyzerTones equ Bars+#90
 analyzerVolumes equ analyzerTones+AyVolumeA
 calcAnalyzer
+        ld hl,analyzerVolumes   ;a channel's volume or envelope: the frame not quiet (Frame's frameLoud)
+        ld a,(hl)
+        inc l
+        or (hl)
+        inc l
+        or (hl)
+        and #1F
+        assert high analyzerVolumes == high (analyzerVolumes+2)
+        ld hl,frameLoud
+        or (hl)
+        ld (hl),a
         ld bc,(analyzerTones)
         ld a,(analyzerVolumes)
         call analyzeChannel
@@ -146,7 +178,11 @@ barFound
         add a,a
         ld h,high Bars
         ld l,a
-        ld (hl),b
+        ld a,(hl)
+        cp b
+        jr nc,barHeight
+        ld (hl),b               ;the loudest channel on this bar wins, including the other AY
+barHeight
         inc l
         ld a,(hl)
         cp b
@@ -157,3 +193,10 @@ barFound
         inc l
         ld (hl),PeakHold
         ret
+
+frameLoud                       ;the frame's AYs: a volume not 0
+        db 0
+Heard                           ;a sound since the start (the view's restart clears it)
+        db 0
+silentFrames                    ;the frames quiet since the last sound
+        dw 0

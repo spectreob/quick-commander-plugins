@@ -13,16 +13,16 @@
 // folder's own; the folders with no tests of their own (common/), the total, then each plugin's instructions (its
 // own and the ones it includes):
 //
-//	ok  	qc/plugins/fls	0.08s	coverage: 97.1% of instructions (own tests: 97.1%)
+//	ok  	qc/plugins/playfls	0.08s	coverage: 97.1% of instructions (own tests: 97.1%)
 //	?   	qc/plugins/common	[no test files]	coverage: 88.0% of instructions
 //	total			coverage: 90.2% of instructions (5123 of 5679)
 //	plugin fls			coverage: 93.4% of instructions (1102 of 1180)
 //
-// A file several plugins include counts once, its line run in any of them. With -lines (fls, or qc/plugins/fls), the
+// A file several plugins include counts once, its line run in any of them. With -lines (playfls, or qc/plugins/playfls), the
 // coverage of each procedure of the folder, and after a procedure run in part, its lines not run:
 //
-//	fls/player.asm:52:  fls.Init  88.9% (16 of 18)
-//	    fls/player.asm:61   jr c,stored
+//	playfls/player.asm:52:  fls.Init  88.9% (16 of 18)
+//	    playfls/player.asm:61   jr c,stored
 //
 // A procedure starts at a label that doesn't follow an instruction or another label (after a comment, an empty line
 // or a directive; the indented comments inside code don't count) and goes on up to the next one: a label right after
@@ -46,7 +46,7 @@ import (
 	"strings"
 )
 
-// status is go test's line about a package: "ok  \tqc/plugins/fls\t0.51s", "FAIL\tqc/plugins/stc\t1.20s".
+// status is go test's line about a package: "ok  \tqc/plugins/playfls\t0.51s", "FAIL\tqc/plugins/playstc\t1.20s".
 var status = regexp.MustCompile(`^(ok  |FAIL)\t(\S+)`)
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -393,7 +393,7 @@ func (c *coverage) procedures(w io.Writer, pkg string) error {
 	sort.Strings(files)
 
 	type row struct {
-		file   string // from the plugins' folder: fls/player.asm
+		file   string // from the plugins' folder: playfls/player.asm
 		src    []string
 		p      *procedure
 		where  string // file:line:

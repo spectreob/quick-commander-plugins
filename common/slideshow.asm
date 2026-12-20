@@ -34,7 +34,7 @@ restart
         else
         ld hl,(Frames)
         endif
-        ld (timer),hl
+        ld (Timer),hl
         ret
 
 ; Expired returns CF at the end of the delay in once mode. Keeps DE.
@@ -42,16 +42,16 @@ Expired
         call Once
         ret z
         ifdef SLIDESHOW_LOCAL_FRAMES
-        ld hl,(timer)
+        ld hl,(Timer)
         dec hl
-        ld (timer),hl
+        ld (Timer),hl
         ld a,h
         or l
         ret nz
         scf
         else
         ld hl,(Frames)
-        ld bc,(timer)
+        ld bc,(Timer)
         sbc hl,bc               ;CF was cleared by AND
         ld bc,-Duration
         add hl,bc
@@ -64,13 +64,20 @@ Once
         and plugin.MusicNoLoop
         ret
 
-; RawKey waits for all keys up before accepting another. A is 0 for none, Enter, "0", "l", or 1 for another key.
+; RawKey waits for all keys up before accepting another. A is 0 for none, Enter, "0", "l", or 1 for another key. The
+; half-rows read one at a time: a PC keyboard's controller (the Profi's) answers a read of several of them wrong.
+; Spoils BC.
 RawKey
-        xor a
-        in a,(Keyboard)
+        ld bc,#FE00+Keyboard
+rawRow
+        in a,(c)
         cpl
         and %00011111
-        jr z,keysUp
+        jr nz,rawDown
+        rlc b
+        jr c,rawRow
+        jr keysUp
+rawDown
         ld a,(armed)
         or a
         ret z
@@ -88,11 +95,27 @@ DecodeKey
         ld a,"0"
         ret nc
         bit 1,c
+        ifdef SLIDESHOW_SPACE
+        ld a,"l"
+        jr z,action
+        ld a,#7F               ;Space, Symbol Shift, M, N, B
+        in a,(Keyboard)
+        rra
+        ld a,1
+        ret c
+        ld a," "
+action
+        ld c,a
+        xor a
+        ld (armed),a
+        ld a,c
+        else
         ld a,1
         ret nz
         xor a
         ld (armed),a
         ld a,"l"
+        endif
         or a
         ret
 keysUp
@@ -113,7 +136,7 @@ leave
         jp plugin.Exit
 
 music   db 0
-timer   dw 0
+Timer   dw 0
 armed   db 0
 
         endmodule

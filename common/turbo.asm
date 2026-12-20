@@ -9,7 +9,7 @@
 ; size2 and "02TS", with both modules right before them. If both fit in the window, SecondPage stays 0. For a
 ; pair that needs another page, the first module must fit in the window and the second must fit in page 1 from
 ; its block's start. The tail and then the second module are read into page 1 (SecondPage 1). With one page,
-; _PT reads the tail into Bounce to determine FirstSize. SQT needs page 1 for the second module. For a file already
+; PlayPT3 reads the tail into Bounce to determine FirstSize. SQT needs page 1 for the second module. For a file already
 ; in the pages (ReasonAs, BlockEsx InPages), Fetch gets the tail and Backward moves the second module into page 1.
 ; A read error ends the plugin with QC's text. In: DE the sign ("PT3!" or "SQT!"), IX the file's block. Out: Z,
 ; HL the second module's address (#C000 + size1 in page 0, or #C000 + size1's low byte in page 1); NZ, no pair.
@@ -112,6 +112,8 @@ pairSecondGot
         ret
 pairFirstPop
         pop hl
+        ld a,"1"                ;the pair is known, but its second module will not fit
+        ld (TurboMark),a
 pairFirst                       ;page 0 back
         xor a
         call PageIn
@@ -145,6 +147,8 @@ pairOver                        ;one page: the tail goes straight into Bounce (o
         call pairSizes
         jr nz,pairNone
         ld (FirstSize),hl
+        ld a,"1"                ;the footer identifies a pair even without a second page
+        ld (TurboMark),a
         jr pairNone
         endif
 

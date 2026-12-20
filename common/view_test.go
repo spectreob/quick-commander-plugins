@@ -1,6 +1,6 @@
 // The music view (view.asm, analyzer.asm, output.asm: the music plugins' common part) on the plugins' kit's host
-// (testkit), on the _PT plugin
-// playing One Man's PT3 module (../pts/testdata): its keys (the pause, fast, the looping, the order of the channels, from the beginning, the next
+// (testkit), on the PlayPT3 plugin
+// playing One Man's PT3 module (../playpt3/testdata): its keys (the pause, fast, the looping, the order of the channels, from the beginning, the next
 // file, back to QC), QC's settings put back as they change, the AY's channels in their order, the AY silenced at
 // the end.
 package common
@@ -15,7 +15,7 @@ import (
 	"qc/plugins/testkit"
 )
 
-// viewer is the _PT plugin playing a module on the host: the AY's registers as written (regs); each, a trace of the
+// viewer is the PlayPT3 plugin playing a module on the host: the AY's registers as written (regs); each, a trace of the
 // plugin's (each instruction's address) beside the view's.
 type viewer struct {
 	tt     *testing.T
@@ -26,20 +26,19 @@ type viewer struct {
 	each   func(pc uint16)
 }
 
-// newViewer is the host with SONG.PT3 (One Man's), the _PT plugin and its link PT3.
+// newViewer is the host with SONG.PT3 (One Man's), the PlayPT3 plugin and its link PT3.
 func newViewer(tt *testing.T) *viewer {
 	tt.Helper()
-	module := testkit.New(tt).Read(testkit.Folder("pts", "testdata", "One_Man_-_NONAME_(1999).pt3"))
-	plugin := testkit.Plugin(tt, "_PT")
-	h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.PT3", module, "SYS/QC/PLUGINS/_PT", plugin,
-		"SYS/QC/PLUGINS/PT3._PT", []byte{})
+	module := testkit.New(tt).Read(testkit.Folder("playpt3", "testdata", "One_Man_-_NONAME_(1999).pt3"))
+	plugin := testkit.Plugin(tt, "PLAYPT3")
+	h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.PT3", module, "SYS/QC/PLUGINS/MENU.INI", []byte("PLAYPT3:pt3\r\n"), "SYS/QC/PLUGINS/PLAYPT3", plugin)
 	return &viewer{tt: tt, h: h, plugin: plugin}
 }
 
-// sym is the address of the plugin's name (pts.sym).
-func (v *viewer) sym(name string) uint16 { return testkit.Sym(v.tt, "pts.sym", "pts."+name) }
+// sym is the address of the plugin's name (playpt3.sym).
+func (v *viewer) sym(name string) uint16 { return testkit.Sym(v.tt, "playpt3.sym", "pts."+name) }
 
-// bytes is n bytes of the plugin's file at its name (pts.sym).
+// bytes is n bytes of the plugin's file at its name (playpt3.sym).
 func (v *viewer) bytes(name string, n int) []byte {
 	at := int(v.sym(name)) - 0x8000
 	return v.plugin[at : at+n]
@@ -351,7 +350,7 @@ func TestViewEarlierQc(tt *testing.T) {
 	for _, earlier := range []bool{false, true} {
 		v := newViewer(tt)
 		v.h.Music |= testkit.MusicNoLoop
-		taken := v.sym("View") + 5 // past its Get of ValMusic
+		taken := v.sym("View") + 8 // past its call of requireAy and its Get of ValMusic
 		v.each = func(pc uint16) {
 			if pc == taken && earlier {
 				r := v.h.M.State()

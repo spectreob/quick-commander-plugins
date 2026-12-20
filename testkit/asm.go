@@ -16,13 +16,13 @@ func New(tt *testing.T) *T {
 	return &T{tt}
 }
 
-// SymIn is the label's value in a plugin's symbols (file: "pts.sym").
+// SymIn is the label's value in a plugin's symbols (file: "playpt3.sym").
 func (t *T) SymIn(file, label string) uint16 {
 	t.Helper()
 	return Sym(t.T, file, label)
 }
 
-// File is a plugin as built: "PLUGINS/_PT" (its file's name past PLUGINS/).
+// File is a plugin as built: "PLUGINS/PLAYPT3" (its file's name past PLUGINS/).
 func (t *T) File(name string) []byte {
 	t.Helper()
 	return Plugin(t.T, strings.TrimPrefix(name, "PLUGINS/"))

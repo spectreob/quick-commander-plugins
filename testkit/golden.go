@@ -10,11 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Golden checks the frames a music plugin played (MusicPlayed's) against the file path, the test package's
-// testdata/<name>.txt: a line for each frame whose registers differ from the frame before's or that wrote R13 ("k:" and
-// R0-R13 in hex, "R13" when written), the AY's registers as they went. With $PLUGINS_GOLDEN=write it writes the
-// file anew instead (after a change of the plugin's sound meant): the plugin's own modules then checked with no
-// reference player at hand.
+// Golden compares AY frames with a reference file. It records a line for every register change or R13 write.
+// Set PLUGINS_GOLDEN=write to regenerate the reference file.
 func Golden(tt *testing.T, path string, frames []Frame) {
 	tt.Helper()
 	text := goldenText(frames)
@@ -65,7 +62,7 @@ func goldenText(frames []Frame) string {
 
 // GoldenFile checks the bytes a test made (a module made by its format) against the file path, the test package's
 // testdata/<name>.<its extension>; with $PLUGINS_GOLDEN=write it writes the file anew instead. The file is the
-// module the golden frames were played from: others' players can be checked against it (QC's tests do).
+// module that produced the reference frames and can be played by other implementations.
 func GoldenFile(tt *testing.T, path string, data []byte) {
 	tt.Helper()
 	if os.Getenv("PLUGINS_GOLDEN") == "write" {

@@ -4,9 +4,9 @@
 ; line 22 its format and name, line 23 its author and the modes' icons (fast or the pause, TurboSound, the looping, the
 ; order of the channels); the AY analyzer and the position bar on lines 19..21 (analyzer.asm). The keys: p or the
 ; mouse's right button the pause, l the looping, f fast (3 quarks a frame), b from the beginning, c the order of the
-; channels (ABC, ACB, BAC), Enter or 0 the next file (plugin.ReasonNext; the song's end with the looping off too), 5, 8
-; and Space nothing (keys.asm: the players' one set), any other key back to QC; a capital letter (Caps Shift) as its
-; small one. l, c and f are QC's settings (plugin.ValMusic): the plugin starts with them and puts them back as they
+; channels (ABC, ACB, BAC), Enter or 0 the next file (plugin.ReasonNext; the song's end with the looping off too: its
+; loop point, or 5 s of silence after a sound, which with the looping starts it again), 5, 8 and Space nothing (keys.asm:
+; the players' one set), any other key back to QC; a capital letter (Caps Shift) as its small one. l, c and f are QC's settings (plugin.ValMusic): the plugin starts with them and puts them back as they
 ; change.
 ;
 ; The player gives Init (setup's bits 1 PT2, 4-5 TurboSound as Kind tells), Mute, setup (bit 0 no looping, bits 2-3 the
@@ -34,6 +34,7 @@ CharWidth       equ 5               ;QC's font's (plugin.FnPrint)
 
 ; View plays the module, its format part done (Kind, TurboMark). Never comes back: plugin.Exit.
 View
+        call requireAy
         ld a,plugin.ValMusic
         call plugin.Get
         jr nc,musicTaken
@@ -45,6 +46,8 @@ musicTaken
         call screenSet
         call ShowFormat
 restart
+        xor a
+        ld (Heard),a            ;a quiet start again
         ld hl,Bars              ;the analyzer's bars cleared
 clearBars
         ld (hl),0
@@ -76,7 +79,12 @@ playFrame
         ei
         halt
         call Frame
-        jp c,nextFile           ;the song's end, no looping
+        jr nc,frameKey
+        ld a,(Setup)            ;the song's end: the next file, with the looping from the beginning
+        rrca
+        jp c,nextFile
+        jp restart
+frameKey
         call KeyRead
         jr z,playFrame
 ; keyPlaying: l, f and c change a mode as the music plays on (the AY not muted: no gap in the sound), in the pause as
@@ -171,8 +179,8 @@ quarksSet
         ld (quarksPerFrame),a
         ret
 
-; screenSet clears lines 22 and 23 (the panels' drive buttons, the clock, the key bar), line 22 bright white, the
-; modes' cells of line 23 in their colours (modeColours).
+; screenSet clears lines 22 and 23 (the panels' drive buttons, the clock, the key bar), line 22 bright white, line 23
+; grey under the composer name, with the mode cells drawn in their configured colours (modeColours).
 screenSet
         ld hl,Line22
         ld b,Columns
@@ -186,8 +194,13 @@ line22Colour
         ld (hl),Bright|White
         inc l
         djnz line22Colour
+        ld b,modeCell           ;(HL line 23's attributes)
+line23Colour
+        ld (hl),White
+        inc l
+        djnz line23Colour
+        ex de,hl                ;its modes' cells
         ld hl,modeColours
-        ld de,Attributes+23*Columns+modeCell
         ld bc,Columns-modeCell
         ldir
         ret
@@ -330,3 +343,40 @@ TurboMark
 
         include "keys.asm"
 
+; A Spectrum with one screen can have an external AY. Verify reversible register writes before playing.
+requireAy
+        call SingleSpectrum
+        ret c
+        ret nz
+        xor a
+        ld bc,ports.AyRegister
+        out (c),a
+        in d,(c)
+        ld b,high ports.AyData
+        ld a,#55
+        out (c),a
+        ld b,high ports.AyRegister
+        in e,(c)
+        ld b,high ports.AyData
+        ld a,#AA
+        out (c),a
+        ld b,high ports.AyRegister
+        in h,(c)
+        ld b,high ports.AyData
+        out (c),d
+        ld a,e
+        cp #55
+        jr nz,noAy
+        ld a,h
+        cp #AA
+        ret z
+noAy
+        ld hl,noAyText
+        ld a,plugin.ValError
+        call plugin.Put
+        ld a,plugin.ReasonError
+        jp plugin.Exit
+noAyText
+        db "No AY","."+#80
+
+        include "../common/single-screen.asm"

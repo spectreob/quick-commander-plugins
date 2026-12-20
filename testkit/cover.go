@@ -142,26 +142,36 @@ func coverWrite() error {
 	return os.WriteFile(filepath.Join(dir, file), []byte(b.String()), 0o644)
 }
 
-// coverPackage is the test package's import path and its counts' file's name: the module's (the nearest go.mod up
-// from the test's folder) and the folder's path in it.
+// coverPackage is the test package's import path and its counts' file's name.
 func coverPackage() (pkg, file string, err error) {
+	root, rel, err := testModule()
+	if err != nil {
+		return "", "", err
+	}
+	gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return "", "", err
+	}
+	m := regexp.MustCompile(`(?m)^module\s+(\S+)`).FindSubmatch(gomod)
+	if m == nil {
+		return "", "", fmt.Errorf("no module in %s/go.mod", root)
+	}
+	rel = filepath.ToSlash(rel)
+	return string(m[1]) + "/" + rel, strings.ReplaceAll(rel, "/", "_") + ".cov", nil
+}
+
+// testModule finds the nearest go.mod above the test package's working directory.
+func testModule() (root, rel string, err error) {
 	wd, err := os.Getwd()
 	if err != nil {
 		return "", "", err
 	}
-	for root := wd; ; root = filepath.Dir(root) {
-		gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-		if err == nil {
-			m := regexp.MustCompile(`(?m)^module\s+(\S+)`).FindSubmatch(gomod)
-			if m == nil {
-				return "", "", fmt.Errorf("no module in %s/go.mod", root)
-			}
+	for root = wd; ; root = filepath.Dir(root) {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
 			rel, err := filepath.Rel(root, wd)
-			if err != nil {
-				return "", "", err
-			}
-			rel = filepath.ToSlash(rel)
-			return string(m[1]) + "/" + rel, strings.ReplaceAll(rel, "/", "_") + ".cov", nil
+			return root, rel, err
+		} else if !os.IsNotExist(err) {
+			return "", "", err
 		}
 		if filepath.Dir(root) == root {
 			return "", "", fmt.Errorf("no go.mod above %s", wd)

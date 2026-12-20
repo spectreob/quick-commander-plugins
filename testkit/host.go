@@ -9,17 +9,18 @@ import (
 	"github.com/mtrisic/gozilog/z80"
 )
 
-// The contract's numbers (plugin.asm, version 0).
+// The contract's numbers (plugin.asm, version 1).
 const (
-	Version  = 0
-	At       = 0x8000 // the plugin's image and memory
-	SizeMost = 0x3F00
-	Entry    = At + 7
-	End      = 0x5B80 // QC's five fixed points
-	Exit     = 0x5B81
-	Call     = 0x5B84
-	Get      = 0x5B87
-	Put      = 0x5B8A
+	Version      = 1
+	HeaderLength = 9      // "QCP", the version, the flags, the size, the machines' and the devices' masks
+	At           = 0x8000 // the plugin's image and memory
+	SizeMost     = 0x3F00
+	Entry        = At + HeaderLength // the plugin's code, right past its header
+	End          = 0x5B80            // QC's five fixed points
+	Exit         = 0x5B81
+	Call         = 0x5B84
+	Get          = 0x5B87
+	Put          = 0x5B8A
 
 	FnPage         = 0
 	FnPage7        = 1
@@ -27,21 +28,77 @@ const (
 	FnScreenSecond = 3
 	FnKey          = 4
 	FnPrint        = 5
+	FnMouse        = 6
 	FnRead         = 20
+	FnCreate       = 21
+	FnWrite        = 22
+	FnClose        = 23
+	FnInput        = 26
+	CreateHere     = 1
+	CreateReplace  = 2
+	CreateSized    = 4
 
-	ValVersion  = 0
-	ValError    = 1
-	ValPages    = 2
-	ValControls = 10
-	ValMachine  = 11
-	ValLongName = 20
-	ValMusic    = 30
+	ValVersion = 0
+	ValError   = 1
+	ValPages   = 2
 
-	ErrUnknown   = 1
-	ErrParameter = 2
-	ErrNoQc      = 3
-	ErrRead      = 20
-	ErrEnd       = 21
+	// ValPanels' record: QC's mode (PanelMode*), the active panel's medium (Panel*) and letter, its cursor's file, its
+	// files and the marked ones (words), the other panel's medium and letter.
+	PanelsMode          = 0
+	PanelsMedium        = 1
+	PanelsLetter        = 2
+	PanelsCursor        = 3
+	PanelsFiles         = 5
+	PanelsMarked        = 7
+	PanelsOtherMedium   = 9
+	PanelsOtherLetter   = 10
+	PanelsCan           = 11
+	PanelsSize          = 12
+	PanelModeFiles      = 0
+	PanelModeBoot       = 1
+	PanelModeCommand    = 2 // run by a command (.qp from BASIC): no panels
+	PanelDrive          = 0
+	PanelFolder         = 1
+	PanelImage          = 2
+	PanelTape           = 3
+	PanelCanMount       = 1 << 0
+	PanelCanTape        = 1 << 1
+	PanelCanRun         = 1 << 2
+	PanelCanCard        = 1 << 3
+	PanelCanTapePanel   = 1 << 4
+	PanelCanWrite       = 1 << 5
+	PanelOtherCanWrite  = 1 << 6
+	PanelSinglePlace    = 1 << 7
+	ControlClick        = 4
+	ControlPcKeyboard   = 8
+	ValControls         = 10
+	ValMachine          = 11
+	ValTurbo            = 12
+	ValCaps             = 13 // ValMachineCaps
+	MachineDirectPaging = 8  // ValMachineCaps: PageIn, BankIn, a fast FnPage
+	MachineSecondScreen = 32 // ValMachineCaps: the second screen and the spare bank
+	ValScreens          = 9
+	ValGate             = 16
+	ValLongName         = 20
+	ValEntry            = 21
+	ValPanels           = 23
+	ValMusic            = 30
+	ValView             = 31
+	ValLook             = 32
+	ValLaunchKey        = 33
+	ValPointer          = 34
+
+	ErrUnknown    = 1
+	ErrParameter  = 2
+	ErrNoQc       = 3
+	ErrNoDevice   = 11
+	ErrNoMemory   = 10
+	ErrRead       = 20
+	ErrEnd        = 21
+	ErrFull       = 22
+	ErrCancelled  = 23
+	ErrExists     = 25
+	ErrNotAllowed = 26
 
 	ReasonEnd      = 0
 	ReasonNotMine  = 1
@@ -50,6 +107,7 @@ const (
 	ReasonError    = 4
 	ReasonText     = 5
 	ReasonAs       = 6
+	ReasonKey      = 7
 
 	MusicFast   = 0x02
 	MusicOrder  = 0x30
@@ -70,50 +128,86 @@ const (
 	qcTo      = 0x8000
 	spoilt    = 0x5A5A // the registers a function spoils: their value after it
 	errorMost = 50     // ValError's text's characters at most
+	// ValScreens' #7FFD values (the 48 BASIC's ROM): page 7 at #C000 and the main screen, page 5 and the second
+	screensMain   = 0x17
+	screensSecond = 0x1D
 )
 
-// Host runs a plugin as QC 4.10 runs it by the contract (plugin.asm, version 0; QC's src/plugins, its behaviour
-// checked against QC itself by QC's own tests), on the tests' Machine, with no QC: the plugin at #8000, the file's
+// Host runs a plugin on the test Machine using the interface in plugin.asm. The plugin is at #8000, the file's
 // first 16K in its page 0 at #C000, its block at IX, SP its memory's end with End on it, IM 1, the interrupts on,
 // IY #5C3A; QC's fixed points trapped: the functions (their results, errors and the registers they spoil as QC's),
 // the values (Get, Put), the end and its reason. FnPrint's text is kept by line and column (Text, Screen) and drawn
 // on the main screen in a font of the host's (not QC's: its shapes the host's alone). What the contract forbids is
-// told (Broken): a write to #5B00-#5CFF (but the block's extension and length, ReasonAs's), an OUT to #7FFD, QC's
-// memory (#5D00-#7FFF) not as it was at a call to QC or at the end. ReasonAs runs QC's chain for the data (as).
+// told (Broken): a write to #5B00-#5CFF (but the block's extension and length, ReasonAs's, and #FF freeing the ROM's
+// key slot at #5C00 or #5C04), an OUT to #7FFD but
+// ValScreens' values (they page and show at once) or with QC's paging not put back by FnPage, FnPage7, FnScreenMain or
+// FnScreenSecond before another call or the end, QC's memory (#5D00-#7FFF) not as it was at a call to QC or at the
+// end. ReasonAs runs QC's chain for the data (as).
 type Host struct {
 	M          *Machine
 	Plugin     []byte // the plugin's file
 	File       []byte // the file it is given
+	Before     []byte // the window's bytes before the file came: past a short file's end they stay (QC loads it alone)
 	Name       string // the file's 8.3 name, "NAME.EXT" (the block's: the name and the extension padded with spaces)
 	LongName   string // ValLongName's (none: "")
 	Pages      int    // ValPages (0: 1)
+	Frame      uint64 // the machine's frame's T-states (0: FrameTicks, a Pentagon's)
 	Music      byte   // ValMusic's (Music*)
-	Controls   byte   // ValControls'
+	Controls   byte   // ValControls' (Control*: ControlPcKeyboard 8, a PC keyboard read)
+	Panels     []byte // ValPanels' record (PanelsSize bytes: the mode, the active panel's medium and letter, ...)
+	Machine    byte   // ValMachine's machine number
+	Clock      byte   // ValMachine's clock interface
+	Caps       byte   // ValMachineCaps' (added: MachineDirectPaging but NoDirectPaging, MachineSecondScreen but SingleScreen)
+	Entry      uint16 // ValEntry's (read once)
+	View       byte   // ValView's text viewing modes
+	Look       uint16 // ValLook's body and info attributes
+	Pointer    uint16 // ValPointer: panel coordinates at entry, Y in the high byte
+	LaunchKey  byte   // ValLaunchKey: zero for Enter
+	NextKey    byte   // key requested for ReasonKey
 	Esx        bool   // the block's BlockEsx
 	InPages    bool   // the file laid in the plugin's pages (its 16K k in page k; BlockEsx InPages, FnRead ErrEnd)
-	Window     byte   // the block's BlockWindow
 	ROM        []byte // the 48 BASIC's ROM (nil: the Machine's stub)
 	TurboSound bool
 	ReadFails  int           // FnRead's ErrRead from its call ReadFails (1..) on (1: an image's or a tape's file); 0 none
 	OnFrame    func(h *Host) // each frame's interrupt (h.M.Frame its number)
 	Files      []any         // the plugins' files (path, body: Start's) for ReasonAs's chain (none: no plugin)
 
+	SingleScreen bool // paging the spare bank and selecting a second screen are unavailable
+	// NoDirectPaging: a host that pages through QC alone (a 48K's): ValMachineCaps without MachineDirectPaging
+	NoDirectPaging bool
+
+	// FnInput supplies the prefilled field unless an answer or an error was queued. An answer is typed over the
+	// field from its start, as in QC: the field's text past it kept.
+	InputErr   byte
+	Answers    []string
+	Prompts    []string
+	CreateErr  byte // FnCreate's error. ErrExists is cleared by CreateReplace.
+	Created    []byte
+	CreateSize uint16
+	Written    []byte
+	Published  bool
+
 	Text      [24][51]byte // FnPrint's characters, a line's 51 columns (x/5)
 	Reason    int          // the plugin's end: its reason (Reason*); -1 not ended
+	Left      bool         // QC left (the plugin's test sets it): OUTs to #7FFD page, no QC's checks, no call to QC
+	Turbo     bool         // Put ValTurbo's last: HL 1 on, 0 off
 	ErrorText string       // ReasonError's text (ValError's); none: ""
 	Broken    []string     // the contract broken: what and where
 	Done      []Done       // the functions and values asked for, in order
 	AsExt     string       // ReasonAs's last: the data's extension (none: ""; its spaces left out) and length
 	AsLength  int
 
-	reads   int // FnRead's calls so far
-	keys    []byte
-	errorAt uint16
-	size    int
-	qc      []byte
-	target  int
-	window  []byte   // the window the running plugin was given (ReasonNotMine's check)
-	chain   [][]byte // ReasonAs's chain: the plugins left to try for the data (ReasonNotMine)
+	reads     int // FnRead's calls so far
+	keys      []byte
+	errorAt   uint16
+	size      int
+	qc        []byte
+	target    int
+	window    []byte // the window the running plugin was given (ReasonNotMine's check)
+	raw       bool   // the plugin wrote ValScreens' values to #7FFD: QC's paging (rawSlot, rawSecond) not back yet
+	rawSlot   int
+	rawSecond bool
+	chain     [][]byte // ReasonAs's chain: the plugins left to try for the data (ReasonNotMine)
 }
 
 // Done is a function or a value the plugin asked QC for: the point (Call, Get, Put), A, its error (0: none).
@@ -135,6 +229,9 @@ func (h *Host) Paged(n int) []byte {
 	return b
 }
 
+// Page is the plugin's page l's 16K (FnPage's l).
+func (h *Host) Page(l int) []byte { return h.M.RAM[pagePhysical(l)][:] }
+
 // pagePhysical is the plugin's page L's RAM page: 0 the file's window, then the pages past 2, 5 and 7.
 func pagePhysical(l int) int {
 	if l == 0 {
@@ -151,7 +248,7 @@ func pagePhysical(l int) int {
 // not "QCP", its version not Version, its size past SizeMost or under its image).
 func (h *Host) Start() error {
 	p := h.Plugin
-	if len(p) < 7 || string(p[:3]) != "QCP" || p[3] != Version {
+	if len(p) <= HeaderLength || string(p[:3]) != "QCP" || p[3] != Version {
 		return ErrNotPlugin
 	}
 	h.size = int(p[5]) | int(p[6])<<8
@@ -164,6 +261,12 @@ func (h *Host) Start() error {
 	h.Reason = -1
 	m := NewMachine(pagePhysical(h.Pages-1)+1, h.ROM)
 	h.M = m
+	if h.Frame != 0 {
+		m.FrameLength = h.Frame
+	}
+	if h.Controls&1 != 0 {
+		m.Mouse = &Mouse{Y: 0xff}
+	}
 	m.TurboSound = h.TurboSound
 	for a := qcFrom; a < qcTo; a++ { // QC's memory: bytes a plugin can't take for zeros
 		m.Poke(uint16(a), byte(a*7+a>>8))
@@ -174,6 +277,9 @@ func (h *Host) Start() error {
 	h.qc = m.Bytes(qcFrom, qcTo-qcFrom)
 	h.window = h.File[:min(len(h.File), 0x4000)]
 	copy(m.RAM[0][:], h.window)
+	if len(h.Before) > len(h.window) {
+		copy(m.RAM[0][len(h.window):], h.Before[len(h.window):min(len(h.Before), 0x4000)])
+	}
 	esx := byte(0)
 	if h.Esx {
 		esx = 1
@@ -198,8 +304,12 @@ func (h *Host) Start() error {
 	m.Traps[Get] = func(m *Machine) { h.qcCall(Get, h.get) }
 	m.Traps[Put] = func(m *Machine) { h.qcCall(Put, h.put) }
 	m.OnWrite = func(addr uint16, v byte) {
-		asBlock := addr >= BlockAt+8 && addr < BlockAt+14 // the block's extension and length: ReasonAs's
-		if addr >= 0x5B00 && addr < 0x5D00 && m.PC >= 0x4000 && !asBlock {
+		if h.Left {
+			return
+		}
+		asBlock := addr >= BlockAt+8 && addr < BlockAt+14           // the block's extension and length: ReasonAs's
+		keyFreed := (addr == 0x5C00 || addr == 0x5C04) && v == 0xFF // a ROM's key slot (KSTATE) freed, as QC does
+		if addr >= 0x5B00 && addr < 0x5D00 && m.PC >= 0x4000 && !asBlock && !keyFreed {
 			h.broken("a write to #%04X at #%04X", addr, m.PC)
 		}
 		if int(addr) >= At+h.size && addr < At+SizeMost {
@@ -207,9 +317,24 @@ func (h *Host) Start() error {
 		}
 	}
 	m.OnOut = func(port uint16, v byte) {
-		if port&0x8002 == 0 {
-			h.broken("an OUT to #7FFD (#%02X) at #%04X", v, m.PC)
+		if port&0x8002 != 0 {
+			return
 		}
+		if h.Left { // a Pentagon 512's paging: bits 6 and 7 the page's bits 3 and 4 (pageValue)
+			if p := int(v&7 | v>>3&0x18); p < len(m.RAM) {
+				m.Slot = p
+			}
+			m.SecondScreen = v&8 != 0
+			return
+		}
+		if v != screensMain && v != screensSecond || h.Machine >= 2 && h.Machine <= 5 {
+			h.broken("an OUT to #7FFD (#%02X) at #%04X", v, m.PC)
+			return
+		}
+		if !h.raw {
+			h.raw, h.rawSlot, h.rawSecond = true, m.Slot, m.SecondScreen
+		}
+		m.Slot, m.SecondScreen = int(v&7), v&8 != 0
 	}
 	m.OnFrame = func(m *Machine) {
 		if h.OnFrame != nil {
@@ -228,7 +353,7 @@ func (h *Host) block(ext string, n int, esx byte) {
 	name, _, _ := strings.Cut(h.Name, ".")
 	block := []byte(fmt.Sprintf("%-8.8s%-3.3s", name, ext))
 	n = min(n, 0xFFFFFF)
-	block = append(block, byte(n), byte(n>>8), byte(n>>16), esx, h.Window)
+	block = append(block, byte(n), byte(n>>8), byte(n>>16), esx, 0)
 	h.M.Load(BlockAt, block)
 }
 
@@ -306,6 +431,10 @@ func (h *Host) qcInPlace(at string) bool {
 // the chain's next plugin (as).
 func (h *Host) end(reason uint16) {
 	h.qcInPlace("the end")
+	if h.raw {
+		h.broken("QC's paging not back (#7FFD written) at the end")
+		h.raw = false
+	}
 	h.Reason = int(reason)
 	if h.Reason == ReasonNotMine {
 		for i, b := range h.window {
@@ -377,6 +506,18 @@ func (h *Host) qcCall(point uint16, f func(s *z80.State) byte) {
 	m := h.M
 	s := m.State()
 	a := byte(s.AF >> 8)
+	if h.Left {
+		h.broken("QC called after the plugin left it at #%04X with A %d", point, a)
+		m.Stop()
+		return
+	}
+	if h.raw {
+		if point != Call || a > FnScreenSecond {
+			h.broken("QC's paging not back (#7FFD written) at #%04X with A %d", point, a)
+		}
+		h.raw = false
+		m.Slot, m.SecondScreen = h.rawSlot, h.rawSecond
+	}
 	var e byte
 	if !h.qcInPlace(fmt.Sprintf("#%04X with A %d", point, a)) {
 		e = ErrNoQc
@@ -385,7 +526,8 @@ func (h *Host) qcCall(point uint16, f func(s *z80.State) byte) {
 		switch {
 		case point == Call && a == FnPrint:
 			s.BC2, s.DE2 = spoilt, spoilt
-		case point == Call && a > FnPrint, point == Get && a > ValPages && a != ValMusic:
+		case point == Call && a > FnMouse, point == Get && a > ValPages && a != ValMusic && a != ValPointer && a != ValCaps,
+			point == Put && a != ValError && a != ValMusic:
 			s.AF2, s.BC2, s.DE2, s.HL2 = spoilt, spoilt, spoilt, spoilt
 		}
 		e = f(&s)
@@ -424,6 +566,12 @@ func (h *Host) call(s *z80.State) byte {
 	m := h.M
 	fn := byte(s.AF >> 8)
 	switch fn {
+	case FnMouse:
+		if m.Mouse == nil {
+			return ErrNoDevice
+		}
+		s.HL = uint16(^m.Mouse.Y)<<8 | uint16(m.Mouse.X)
+		return 0
 	case FnPage:
 		if int(byte(s.HL)) >= h.Pages {
 			return ErrParameter
@@ -431,9 +579,15 @@ func (h *Host) call(s *z80.State) byte {
 		m.Slot = pagePhysical(int(byte(s.HL)))
 		spoil(s, false)
 	case FnPage7:
+		if h.SingleScreen {
+			return ErrNoDevice
+		}
 		m.Slot = 7
 		spoil(s, false)
 	case FnScreenMain, FnScreenSecond:
+		if h.SingleScreen && fn == FnScreenSecond {
+			return ErrNoDevice
+		}
 		m.SecondScreen = fn == FnScreenSecond
 		spoil(s, false)
 	case FnKey:
@@ -451,15 +605,102 @@ func (h *Host) call(s *z80.State) byte {
 		s.BC = spoilt
 	case FnRead:
 		return h.read(s)
+	case FnInput:
+		at, width, prompt := s.HL, int(s.BC>>8), int(s.BC&255)
+		if width == 0 || prompt+width > 50 || at < At || int(at)+prompt+width > min(At+h.size, 0xA300) {
+			return ErrParameter
+		}
+		h.Prompts = append(h.Prompts, string(h.M.Bytes(at, prompt)))
+		if len(h.Answers) != 0 {
+			h.M.Load(at+uint16(prompt), []byte(h.Answers[0][:min(len(h.Answers[0]), width)]))
+			h.Answers = h.Answers[1:]
+		}
+		spoil(s, true)
+		return h.InputErr
+	case FnCreate, FnWrite, FnClose:
+		return h.write(s, fn)
 	default:
 		return ErrUnknown
 	}
 	return 0
 }
 
+// write is FnCreate's, FnWrite's and FnClose's: a draft (Created) its bytes appended or a sector replaced (Written),
+// then published or given up, as QC's writer takes them (slow calls).
+func (h *Host) write(s *z80.State, fn byte) byte {
+	if h.Pages < 2 {
+		return ErrNoMemory
+	}
+	switch fn {
+	case FnCreate:
+		if h.CreateErr != 0 && (h.CreateErr != ErrExists || h.M.Peek(s.HL)&CreateReplace == 0) {
+			spoil(s, true)
+			return h.CreateErr
+		}
+		h.Created, h.Written, h.Published = h.M.Bytes(s.HL, 14), []byte{}, false
+		h.CreateSize = s.BC
+	case FnWrite:
+		if h.Created == nil || h.Published {
+			return ErrParameter
+		}
+		d, n := byte(s.DE>>8), int(s.BC)
+		var from []byte
+		switch {
+		case d >= 0x80:
+			from = h.M.Bytes(uint16(d)<<8, n)
+		case int(d) < h.Pages && n <= 0x4000:
+			from = h.Page(int(d))[:n]
+		default:
+			return ErrParameter
+		}
+		if byte(s.DE) == 1 {
+			at := int(s.HL) * 256
+			if n != 256 || at+256 > len(h.Written) {
+				return ErrParameter
+			}
+			copy(h.Written[at:], from)
+		} else {
+			h.Written = append(h.Written, from...)
+		}
+	case FnClose:
+		if h.Created == nil || h.Published {
+			return ErrParameter
+		}
+		if byte(s.DE) == 0 {
+			h.Published = true
+		} else {
+			h.Created, h.Written = nil, nil
+		}
+	}
+	spoil(s, true)
+	return 0
+}
+
+// pageValue is the plugin's page l's #7FFD value (a Pentagon 512's: bits 6 and 7 the page's 3 and 4).
+func pageValue(l int) byte {
+	p := pagePhysical(l)
+	return byte(p&7 | p&0x18<<3)
+}
+
+// gate is ValGate's record for this host's pages (pagePhysical: past the first five, the banks from 8 on, a
+// Pentagon 512's): K, i0, kind 0 (#7FFD alone), number 0, the gate's code; with none past 128K kind #FF, the gate
+// to the standard page 1.
+func (h *Host) gate() []byte {
+	rec := make([]byte, 16)
+	value := byte(0x11)
+	rec[2] = 0xFF
+	if first := 5; h.Pages > first {
+		rec[0], rec[1], rec[2] = byte(h.Pages-first), byte(first), 0
+		value = pageValue(first) | 0x10
+	}
+	copy(rec[4:], []byte{0x01, 0xFD, 0x7F, 0x26, value, 0xED, 0x61})
+	return rec
+}
+
 // get is Get's: value A to HL (ValLongName and ValControls QC's slow ones).
 func (h *Host) get(s *z80.State) byte {
-	switch byte(s.AF >> 8) {
+	value := byte(s.AF >> 8)
+	switch value {
 	case ValVersion:
 		s.HL = Version
 	case ValMusic:
@@ -479,9 +720,67 @@ func (h *Host) get(s *z80.State) byte {
 		h.M.Load(at, append([]byte(name), 0))
 		s.HL = uint16(len(name))
 		return 0
-	case ValControls:
+	case ValPanels:
+		at := s.HL
 		spoil(s, true)
-		s.HL = uint16(h.Controls)
+		record := make([]byte, PanelsSize)
+		record[PanelsCan] = PanelCanWrite | PanelOtherCanWrite
+		copy(record, h.Panels)
+		if at < At || int(at)+len(record) > min(At+h.size, 0xA300) {
+			return ErrParameter
+		}
+		h.M.Load(at, record)
+		s.BC = uint16(len(record))
+		return 0
+	case ValCaps:
+		s.HL = uint16(h.Caps)
+		if !h.NoDirectPaging {
+			s.HL |= MachineDirectPaging
+		}
+		if !h.SingleScreen {
+			s.HL |= MachineSecondScreen
+		}
+	case ValGate:
+		at := s.HL
+		spoil(s, true)
+		if at < At || int(at)+16 > min(At+h.size, 0xA300) {
+			return ErrParameter
+		}
+		h.M.Load(at, h.gate())
+		return 0
+	case ValEntry:
+		spoil(s, true)
+		s.HL, h.Entry = h.Entry, 0
+		return 0
+	case ValPointer:
+		if h.M.Mouse == nil {
+			return ErrNoDevice
+		}
+		s.HL = h.Pointer
+		return 0
+	case ValLaunchKey:
+		spoil(s, true)
+		s.HL = uint16(h.LaunchKey)
+		return 0
+	case ValScreens:
+		spoil(s, true)
+		s.HL = screensSecond<<8 | screensMain
+		if h.SingleScreen || h.Machine >= 2 && h.Machine <= 5 {
+			s.HL = 0
+		}
+		return 0
+	case ValControls, ValMachine, ValLook, ValView:
+		spoil(s, true)
+		switch value {
+		case ValControls:
+			s.HL = uint16(h.Controls)
+		case ValMachine:
+			s.HL = uint16(h.Clock)<<8 | uint16(h.Machine)
+		case ValLook:
+			s.HL = h.Look
+		case ValView:
+			s.HL = uint16(h.View & 15)
+		}
 		return 0
 	default:
 		return ErrUnknown
@@ -490,13 +789,37 @@ func (h *Host) get(s *z80.State) byte {
 	return 0
 }
 
-// put is Put's: value A from HL (ValError's address, ValMusic's settings; the others ErrUnknown).
+// put sets value A from HL, checking the byte-sized key before saving it.
 func (h *Host) put(s *z80.State) byte {
 	switch byte(s.AF >> 8) {
 	case ValError:
 		h.errorAt = s.HL
 	case ValMusic:
 		h.Music = byte(s.HL) & (MusicFast | MusicOrder | MusicNoLoop)
+	case ValView:
+		h.View = byte(s.HL) & 15
+		spoil(s, true)
+		return 0
+	case ValControls:
+		h.Controls = h.Controls&^ControlClick | byte(s.HL)&ControlClick
+		spoil(s, true)
+		return 0
+	case ValTurbo:
+		on := s.HL
+		spoil(s, true)
+		if on > 1 {
+			return ErrParameter
+		}
+		h.Turbo = on == 1
+		return 0
+	case ValLaunchKey:
+		key := s.HL
+		spoil(s, true)
+		if key > 255 {
+			return ErrParameter
+		}
+		h.NextKey = byte(key)
+		return 0
 	default:
 		return ErrUnknown
 	}

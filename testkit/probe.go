@@ -1,9 +1,8 @@
 package testkit
 
 // The probe: a plugin made here that asks QC for each function and value of the contract in turn (Probe's steps),
-// keeping after each what QC gave (AF, BC, DE, HL) in its memory (ProbeAt on, 8 bytes a step), then ends (RET). Run by
-// the host and by QC itself (QC's src/plugins tests), the contract's results compared step by step (ProbeStep.Same):
-// the host is QC's double so far as the contract tells.
+// storing AF, BC, DE and HL from each call at ProbeAt (eight bytes per step) before returning.
+// ProbeStep.Same compares the results allowed by the interface.
 
 // ProbeAt is where the probe keeps its steps' results; ProbeName and ProbeText its buffers (ValLongName's, ValError's
 // text and FnPrint's).
@@ -65,15 +64,24 @@ func Probe(length int) ([]byte, []ProbeStep) {
 		{Name: "ValMusic as kept", Point: Get, A: ValMusic, Out: OutHL},
 		{Name: "ValMusic put none", Point: Put, A: ValMusic, HL: 0},
 		{Name: "ValMusic none", Point: Get, A: ValMusic, Out: OutHL},
-		{Name: "Get 9", Point: Get, A: 9},
-		{Name: "Get ValMachine", Point: Get, A: ValMachine},
+		{Name: "Get 3", Point: Get, A: 3},
+		{Name: "Get ValMachine", Point: Get, A: ValMachine, Out: OutHL},
+		{Name: "ValScreens", Point: Get, A: ValScreens, Out: OutHL},
+		{Name: "ValLook", Point: Get, A: ValLook, Out: OutHL},
+		{Name: "ValPointer", Point: Get, A: ValPointer, Out: OutHL},
+		{Name: "Put ValPointer", Point: Put, A: ValPointer, HL: 0x4321},
+		{Name: "Put ValView", Point: Put, A: ValView, HL: 9},
+		{Name: "ValView", Point: Get, A: ValView, Out: OutHL},
 		{Name: "Put ValVersion", Point: Put, A: ValVersion, HL: 2},
 		{Name: "Put ValPages", Point: Put, A: ValPages, HL: 2},
 		{Name: "Put ValLongName", Point: Put, A: ValLongName},
 		{Name: "Put ValControls", Point: Put, A: ValControls},
+		{Name: "Put ValLaunchKey", Point: Put, A: ValLaunchKey, HL: 'j'},
+		{Name: "Put non-byte launch key", Point: Put, A: ValLaunchKey, HL: 256},
+		{Name: "ValLaunchKey", Point: Get, A: ValLaunchKey, Out: OutHL},
 		{Name: "Put ValError", Point: Put, A: ValError, HL: ProbeText, Out: OutHL},
 		{Name: "Get ValError", Point: Get, A: ValError},
-		{Name: "Call 6", Point: Call, A: 6},
+		{Name: "FnMouse", Point: Call, A: FnMouse, Out: OutHL},
 		{Name: "Call 40", Point: Call, A: 40},
 		{Name: "FnPage past the pages", Point: Call, A: FnPage, HL: 1},
 		{Name: "FnPage 0", Point: Call, A: FnPage, BC: 0x1111, DE: 0x2222, HL: 0, Out: keep},
@@ -124,7 +132,7 @@ func Probe(length int) ([]byte, []ProbeStep) {
 		w([]byte{0x22}, at)            // LD (nn),HL
 	}
 	code = append(code, 0xC9) // RET
-	p := append([]byte{'Q', 'C', 'P', Version, 0, probeSize & 0xFF, probeSize >> 8}, code...)
+	p := append([]byte{'Q', 'C', 'P', Version, 0, probeSize & 0xFF, probeSize >> 8, 0, 0}, code...)
 	text := []byte("Probe text.")
 	text[len(text)-1] |= 0x80
 	p = append(p, make([]byte, ProbeText-At-len(p))...)

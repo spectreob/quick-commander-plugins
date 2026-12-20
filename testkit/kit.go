@@ -1,9 +1,5 @@
-// Package testkit is the kit's plugins' tests' common part, with no QC: the tests' Spectrum (Machine), QC's double by
-// the plugins' contract (Host; its probe, Probe, checked against QC itself by QC's tests), a music plugin's AY
-// registers frame by frame as it plays a file (MusicPlayed) and kept against testdata (Golden, GoldenFile), a player
-// run alone (Compiled), the plugins as built (Plugin, Sym). Each plugin's tests are in its folder and need nothing
-// outside the plugins' folder; their way with QC's own (the panels, the chains, the machines' paging) and their
-// players against the formats' original ones are QC's tests (testkit/pluginkit in QC's source repository).
+// Package testkit provides the Spectrum model, plugin interface host, and helpers for loading
+// plugins, checking AY registers by frame and comparing the output with reference fixtures.
 package testkit
 
 import (
@@ -12,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,10 +22,17 @@ const (
 	keyX  = 'x'
 )
 
-// Folder is a path in the plugins' folder (this module's: plugins/ in QC's source repository, the kit's /SYS/QC/src).
+// Folder returns a path relative to the plugins source folder.
 func Folder(path ...string) string {
-	_, file, _, _ := runtime.Caller(0)
-	return filepath.Join(append([]string{filepath.Dir(file), ".."}, path...)...)
+	root, _, err := testModule()
+	if err != nil {
+		panic(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "plugin.asm")); os.IsNotExist(err) {
+		// The same host can be called by tests in the enclosing module.
+		root = filepath.Join(root, "plugins")
+	}
+	return filepath.Join(append([]string{root}, path...)...)
 }
 
 // buildDir is where the plugins as built are taken from, their files and their symbols both: $PLUGINS_OUT (a build's
@@ -60,13 +62,13 @@ func built(tt *testing.T, name string) []byte {
 	return nil
 }
 
-// Plugin is the plugin of the kit named name as built (its file: "FLS", "13824").
+// Plugin is the plugin of the kit named name as built (its file: "PLAYFLS", "VIEWGIGA").
 func Plugin(tt *testing.T, name string) []byte {
 	tt.Helper()
 	return built(tt, name)
 }
 
-// Sym is the label's value in a plugin's symbols (file: "fls.sym", the label "fls.playFrame").
+// Sym is the label's value in a plugin's symbols (file: "playfls.sym", the label "fls.playFrame").
 func Sym(tt *testing.T, file, label string) uint16 {
 	tt.Helper()
 	sc := bufio.NewScanner(bytes.NewReader(built(tt, file)))
@@ -91,27 +93,97 @@ func ROM() []byte {
 	return b
 }
 
-// Clone is a machine as the host gives it to a plugin: its pages (ValPages, as QC gives them there).
+// Clone is a machine as the host gives it to a plugin: its pages (ValPages, as QC gives them there) and its frame's
+// T-states.
 type Clone struct {
 	Name  string
 	Pages int
+	Frame uint64
 }
 
-// The machines of the tests: QC's ValPages on each (QC's src/plugins: a 128K the file's window alone).
+// Test machines and their plugin page counts. The 128K model supplies only the file window.
 var (
-	Spectrum128 = Clone{"Spectrum 128", 1}
-	Pentagon512 = Clone{"Pentagon 512", 22}
+	Spectrum128 = Clone{"Spectrum 128", 1, Spectrum128Ticks}
+	Pentagon512 = Clone{"Pentagon 512", 22, FrameTicks}
 )
 
 // Long is a file of the tests' with its long name (ValLongName's): its 8.3 path and long name, in place of a path.
 type Long struct{ Path, Name string }
 
-// Frame is the AY's 14 registers as a frame of a music player left them, the writes since the frame before, and
-// whether R13 (the envelope's shape) was one of them.
+// Frame is the AY's 14 registers as a frame of a music player left them, the writes since the frame before, whether
+// R13 (the envelope's shape) was one of them, and the channels (bits 0-2) whose tone was retriggered in it: both its
+// registers written 0, then R13, then the tone not 0 (as Fast Tracker's #EF #FE: the envelope starts again while the
+// tone is 0).
 type Frame struct {
-	Regs   [14]byte
-	Writes int
-	Shape  bool
+	Regs      [14]byte
+	Writes    int
+	Shape     bool
+	Retrigger byte
+}
+
+// frameLog makes a Frame of the AY's writes as they come: the registers, the frame's record, a channel's
+// retrigger's steps (bits 0-1 its registers written 0, bit 2 R13 after both; then the tone's zeroes, in either
+// order, change nothing).
+type frameLog struct {
+	regs  [14]byte
+	cur   Frame
+	steps [3]byte
+}
+
+// write takes a write to the AY (a register past R13 none).
+func (l *frameLog) write(w AYWrite) {
+	if w.Reg >= 14 {
+		return
+	}
+	l.regs[w.Reg] = w.Value
+	l.cur.Writes++
+	switch ch := w.Reg / 2; {
+	case w.Reg == 13:
+		l.cur.Shape = true
+		for k, s := range l.steps {
+			if s == 3 {
+				l.steps[k] = 7
+			}
+		}
+	case w.Reg < 6 && l.steps[ch] == 7: // the tone again: its first register not 0 ends it
+		if w.Value != 0 {
+			l.cur.Retrigger |= 1 << ch
+			l.steps[ch] = 0
+		}
+	case w.Reg < 6 && w.Value == 0:
+		l.steps[ch] = l.steps[ch]&3 | 1<<(w.Reg&1)
+	case w.Reg < 6:
+		l.steps[ch] = 0
+	}
+}
+
+// frame is the frame so far, the next one's record started.
+func (l *frameLog) frame() Frame {
+	f := l.cur
+	f.Regs = l.regs
+	l.cur, l.steps = Frame{}, [3]byte{}
+	return f
+}
+
+// SilenceFrames is the music view's song end (../common/analyzer.asm): that many frames in a row with every volume 0
+// after a sound.
+const SilenceFrames = 250
+
+// SilenceEnd is how many of frames (frame 0 Init's) a music plugin plays as they come: up to the SilenceFrames-th
+// quiet frame after a sound, whose writes the view's start again (Init) or end follow (in the frame's record), all if
+// none.
+func SilenceEnd(frames []Frame) int {
+	heard, quiet := false, 0
+	for k := 1; k < len(frames); k++ {
+		if r := frames[k].Regs; (r[8]|r[9]|r[10])&0x1F != 0 {
+			heard, quiet = true, 0
+		} else if heard {
+			if quiet++; quiet == SilenceFrames {
+				return k
+			}
+		}
+	}
+	return len(frames)
 }
 
 // Heard is the AY's registers as heard: a silent channel's (its volume 0, no envelope) mixer bits left out.
@@ -133,33 +205,41 @@ func pluginFor(name string, length int, files []any) []byte {
 	return nil
 }
 
-// pluginsFor is the plugins QC tries in turn for the file name of length bytes of the files given (path or Long, body:
-// the plugins as SYS/QC/PLUGINS/<KEY>, a link as an empty SYS/QC/PLUGINS/<KEY>.<PLUGIN>; a TR-DOS file's one-letter
-// type a key too: C._MZ; a packed file's extension X_Y its packer's two characters X_: P_._HR): by QC's ranks, the
-// extension with the most "!" past it (!!!, !!, !; C!!), then the one named by the length (decimal), then the extension
-// alone; of a key, its plugin, then its link's; only "QCP" with the current version, as in QC.
+// pluginsFor reads the format keys in the host's USER.INI and MENU.INI fixtures, in order.
 func pluginsFor(name string, length int, files []any) [][]byte {
-	plugins, links := map[string][]byte{}, map[string]string{}
+	const dir = "SYS/QC/PLUGINS/"
+	plugins := map[string][]byte{}
 	for i := 0; i+1 < len(files); i += 2 {
-		if p, ok := files[i].(string); ok && strings.HasPrefix(strings.ToUpper(p), "SYS/QC/PLUGINS/") {
-			key, target, link := strings.Cut(strings.ToUpper(p[len("SYS/QC/PLUGINS/"):]), ".")
-			switch body := files[i+1].([]byte); {
-			case !link:
-				plugins[key] = body
-			case len(body) == 0:
-				links[key] = target
+		if path, ok := files[i].(string); ok {
+			if base, found := strings.CutPrefix(strings.ToUpper(path), dir); found {
+				plugins[base] = files[i+1].([]byte)
 			}
 		}
 	}
 	_, ext, _ := strings.Cut(strings.ToUpper(name), ".")
-	if len(ext) == 3 && ext[1] == '_' { // a packed file's X_Y: the packer's key X_ (P_._HR, Z_._Z0)
+	if len(ext) == 3 && ext[1] == '_' {
 		ext = ext[:2]
 	}
 	var chain [][]byte
-	for _, key := range []string{ext + "!!!", ext + "!!", ext + "!", strconv.Itoa(length), ext} {
-		for _, p := range [][]byte{plugins[key], plugins[links[key]]} {
-			if bytes.HasPrefix(p, []byte("QCP")) && len(p) > 4 && p[3] == Version && p[4]&1 == 0 { // packed (bit 0 of the flags): none
-				chain = append(chain, p)
+	for _, list := range []string{"USER.INI", "MENU.INI"} {
+		for _, line := range strings.Split(string(plugins[list]), "\n") {
+			line, _, _ = strings.Cut(line, ";")
+			line, _, _ = strings.Cut(line, "|")
+			target, keys, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			p := plugins[strings.ToUpper(strings.TrimSpace(target))]
+			if len(p) <= 4 || !bytes.HasPrefix(p, []byte("QCP")) || p[3] != Version || p[4]&1 != 0 {
+				continue
+			}
+			for _, key := range strings.Split(keys, ",") {
+				key = strings.ToUpper(strings.TrimSpace(key))
+				size, err := strconv.ParseUint(key, 10, 24)
+				if err == nil && int(size) == length || err != nil && strings.TrimPrefix(key, ".") == ext {
+					chain = append(chain, p)
+					break
+				}
 			}
 		}
 	}
@@ -181,7 +261,7 @@ func Start(tt *testing.T, c Clone, turbo bool, name any, file []byte, files ...a
 	require.NotNil(tt, plugin, "no plugin for %s", path)
 	coverAtEnd(tt)
 	h := &Host{Plugin: plugin, File: file, Name: path, LongName: long, Pages: c.Pages, TurboSound: turbo, ROM: ROM(),
-		Files: files}
+		Files: files, Frame: c.Frame}
 	require.NoError(tt, h.Start())
 	return h
 }
@@ -193,7 +273,7 @@ func StartInPages(tt *testing.T, c Clone, turbo bool, name string, file []byte, 
 	require.NotNil(tt, plugin, "no plugin for %s", name)
 	coverAtEnd(tt)
 	h := &Host{Plugin: plugin, File: file, Name: name, Pages: c.Pages, TurboSound: turbo, ROM: ROM(), Files: files,
-		InPages: true}
+		InPages: true, Frame: c.Frame}
 	require.NoError(tt, h.Start())
 	return h
 }
@@ -249,6 +329,20 @@ func musicPlayed(tt *testing.T, c Clone, turbo bool, sym, name string, module []
 	return played(tt, c, turbo, false, sym, "", name, module, n, files...)
 }
 
+// playFrame is a player's playFrame in its symbols (file: "playfls.sym", the label "fls.playFrame": the source's
+// module).
+func playFrame(tt *testing.T, file string) uint16 {
+	tt.Helper()
+	sc := bufio.NewScanner(bytes.NewReader(built(tt, file)))
+	for sc.Scan() {
+		if name, _, ok := strings.Cut(sc.Text(), ": EQU "); ok && strings.HasSuffix(name, ".playFrame") {
+			return Sym(tt, file, name)
+		}
+	}
+	tt.Fatalf("no playFrame in %s", file)
+	return 0
+}
+
 // played is musicPlayed with the file in the plugin's pages (inPages) and the frames past ReasonAs to as (none: all).
 func played(tt *testing.T, c Clone, turbo, inPages bool, sym, as, name string, module []byte, n int,
 	files ...any) [2][]Frame {
@@ -259,11 +353,10 @@ func played(tt *testing.T, c Clone, turbo, inPages bool, sym, as, name string, m
 	} else {
 		h = Start(tt, c, turbo, name, module, files...)
 	}
-	frame := Sym(tt, sym, strings.TrimSuffix(sym, ".sym")+".playFrame")
+	frame := playFrame(tt, sym)
 	var (
 		frames [2][]Frame
-		regs   [2][14]byte
-		cur    [2]Frame
+		logs   [2]frameLog
 		seen   [2]int
 	)
 	h.M.Trace = func(pc uint16) {
@@ -273,17 +366,11 @@ func played(tt *testing.T, c Clone, turbo, inPages bool, sym, as, name string, m
 		for chip := range 2 {
 			writes := h.M.AY[chip].Writes
 			for ; seen[chip] < len(writes); seen[chip]++ {
-				if w := writes[seen[chip]]; w.Reg < 14 {
-					regs[chip][w.Reg] = w.Value
-					cur[chip].Writes++
-					cur[chip].Shape = cur[chip].Shape || w.Reg == 13
-				}
+				logs[chip].write(writes[seen[chip]])
 			}
-			if chip == 0 || turbo {
-				cur[chip].Regs = regs[chip]
-				frames[chip] = append(frames[chip], cur[chip])
+			if f := logs[chip].frame(); chip == 0 || turbo {
+				frames[chip] = append(frames[chip], f)
 			}
-			cur[chip] = Frame{}
 		}
 		if len(frames[0]) == n+1 {
 			h.Key(keyX)
@@ -302,7 +389,7 @@ func played(tt *testing.T, c Clone, turbo, inPages bool, sym, as, name string, m
 func PlayingByte(tt *testing.T, sym, label, name string, module []byte, files ...any) byte {
 	tt.Helper()
 	h := Start(tt, Spectrum128, false, name, module, files...)
-	frame := Sym(tt, sym, strings.TrimSuffix(sym, ".sym")+".playFrame")
+	frame := playFrame(tt, sym)
 	at := Sym(tt, sym, label)
 	v, seen := byte(0), false
 	h.M.Trace = func(pc uint16) {
@@ -340,8 +427,7 @@ func CompiledStack(tt *testing.T, watch func(m *Machine), sp uint16, compiled []
 		watch(m)
 	}
 	var (
-		regs  [14]byte
-		cur   Frame
+		log   frameLog
 		seen  int
 		frame []Frame
 	)
@@ -352,15 +438,9 @@ func CompiledStack(tt *testing.T, watch func(m *Machine), sp uint16, compiled []
 		}
 		require.NoError(tt, m.CallAt(at, sp), "quark %d", k)
 		for ; seen < len(m.AY[0].Writes); seen++ {
-			if w := m.AY[0].Writes[seen]; w.Reg < 14 {
-				regs[w.Reg] = w.Value
-				cur.Writes++
-				cur.Shape = cur.Shape || w.Reg == 13
-			}
+			log.write(m.AY[0].Writes[seen])
 		}
-		cur.Regs = regs
-		frame = append(frame, cur)
-		cur = Frame{}
+		frame = append(frame, log.frame())
 	}
 	return frame
 }
@@ -391,7 +471,7 @@ func (m *Machine) CallAt(pc, sp uint16) error {
 func Shown(tt *testing.T, sym string, name any, file []byte, k int, files ...any) (line22, line23 string) {
 	tt.Helper()
 	h := Start(tt, Spectrum128, false, name, file, files...)
-	frame := Sym(tt, sym, strings.TrimSuffix(sym, ".sym")+".playFrame")
+	frame := playFrame(tt, sym)
 	frames := 0
 	h.M.Trace = func(pc uint16) {
 		if pc == frame {
@@ -408,11 +488,40 @@ func Shown(tt *testing.T, sym string, name any, file []byte, k int, files ...any
 	return line22, line23
 }
 
-// Declined tells the plugin the files give for the file name leaves it to QC at once (ReasonNotMine; QC then tries
-// its next plugin, then its own viewer: QC's tests), no AY written, the contract kept.
+// Declined checks that the plugin returns ReasonNotMine without writing to the AY or breaking the interface.
 func Declined(tt *testing.T, name string, file []byte, files ...any) {
 	tt.Helper()
-	h := Start(tt, Spectrum128, false, name, file, files...)
+	declined(tt, Start(tt, Spectrum128, false, name, file, files...), name)
+}
+
+// TextFallback checks that the plugin asks QC to show the file as text without writing to either AY.
+func TextFallback(tt *testing.T, name string, file []byte, files ...any) {
+	tt.Helper()
+	h := Start(tt, Spectrum128, true, name, file, files...)
+	require.NoError(tt, h.Run(10), name)
+	require.Equal(tt, ReasonText, h.Reason, name)
+	for _, ay := range h.M.AY {
+		require.Empty(tt, ay.Writes, "%s: no AY writes", name)
+	}
+	require.Empty(tt, h.Broken, name)
+}
+
+// DeclinedOver is Declined with the window past the file's end as QC leaves it: before's bytes there (what QC's page
+// held before; QC loads a file alone), a module cut short over its whole self for one.
+func DeclinedOver(tt *testing.T, name string, file, before []byte, files ...any) {
+	tt.Helper()
+	plugin := pluginFor(name, len(file), files)
+	require.NotNil(tt, plugin, "no plugin for %s", name)
+	coverAtEnd(tt)
+	h := &Host{Plugin: plugin, File: file, Before: before, Name: name, Pages: Spectrum128.Pages, ROM: ROM(),
+		Files: files, Frame: Spectrum128.Frame}
+	require.NoError(tt, h.Start())
+	declined(tt, h, name)
+}
+
+// declined runs the host's plugin and tells it left the file to QC at once (Declined's checks).
+func declined(tt *testing.T, h *Host, name string) {
+	tt.Helper()
 	require.NoError(tt, h.Run(10), name)
 	require.Equal(tt, ReasonNotMine, h.Reason, name)
 	require.Empty(tt, h.M.AY[0].Writes, "%s: no AY", name)

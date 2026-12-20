@@ -3,6 +3,7 @@ package testkit
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 
 	"github.com/mtrisic/gozilog/z80"
 )
@@ -23,8 +24,10 @@ type Machine struct {
 	AY           [2]AY // the AYs: the first, with TurboSound the second
 	chip         int
 	Keys         [8]byte // the keyboard's half-rows (#FEFE, #FDFE ... #7FFE): a held key's bit 0
+	RowAlone     bool    // a read of several half-rows at once answers no key: a PC keyboard's controller (the Profi's)
 	Mouse        *Mouse  // a Kempston mouse (nil: none, its ports #FF)
 	GS           *GS     // a General Sound (nil: none, its ports #FF)
+	FrameLength  uint64  // a frame's T-states (NewMachine: FrameTicks)
 	Ticks        uint64  // T-states run
 	Frame        int     // the frames' interrupts so far
 	Traps        map[uint16]func(m *Machine)
@@ -60,10 +63,12 @@ type AYWrite struct {
 	Reg, Value byte
 }
 
-// FrameTicks is a frame's T-states (a Pentagon's 71 680); IntTicks its interrupt's length.
+// FrameTicks is a Pentagon's frame's T-states (71 680), Spectrum128Ticks a Spectrum 128's (70 908); IntTicks an
+// interrupt's length.
 const (
-	FrameTicks = 71680
-	IntTicks   = 32
+	FrameTicks       = 71680
+	Spectrum128Ticks = 70908
+	IntTicks         = 32
 )
 
 // ErrStopped is Run's end by Stop.
@@ -79,6 +84,7 @@ func NewMachine(pages int, rom []byte) *Machine {
 		copy(m.ROM[0x38:], []byte{0xE5, 0x2A, 0x78, 0x5C, 0x23, 0x22, 0x78, 0x5C, 0xE1, 0xFB, 0xC9}) // PUSH HL: FRAMES+1: POP HL: EI: RET
 	}
 	m.cpu = z80.New(bus{m})
+	m.FrameLength = FrameTicks
 	m.frameNext = FrameTicks
 	return m
 }
@@ -204,7 +210,7 @@ func (m *Machine) frames() {
 	for m.Ticks >= m.frameNext {
 		m.Frame++
 		m.intEnd = m.frameNext + IntTicks
-		m.frameNext += FrameTicks
+		m.frameNext += m.FrameLength
 		if m.OnFrame != nil {
 			m.OnFrame(m)
 		}
@@ -267,11 +273,12 @@ func (b bus) IORead(port uint16) byte {
 		return m.In(port)
 	}
 	switch {
-	case m.GS != nil && port&0xFF == 0xBB:
-		return m.GS.state(m.Ticks)
-	case m.GS != nil && port&0xFF == 0xB3:
-		return m.GS.readData()
+	case m.GS != nil && (byte(port) == 0xBB || byte(port) == 0xB3):
+		return m.GS.Read(byte(port), m.Ticks)
 	case port&1 == 0: // the keyboard: the half-rows chosen by the port's high byte's 0 bits
+		if m.RowAlone && bits.OnesCount8(byte(port>>8)) != 7 {
+			return 0xFF
+		}
 		v := byte(0x1F)
 		for row := range 8 {
 			if port&(0x100<<row) == 0 {
@@ -293,10 +300,8 @@ func (b bus) IORead(port uint16) byte {
 
 func (b bus) IOWrite(port uint16, v byte) {
 	m := b.m
-	if m.GS != nil && port&0xFF == 0xBB {
-		m.GS.writeCommand(v)
-	} else if m.GS != nil && port&0xFF == 0xB3 {
-		m.GS.writeData(v)
+	if m.GS != nil {
+		m.GS.Write(byte(port), v)
 	}
 	switch port & 0xC002 {
 	case 0xC000:

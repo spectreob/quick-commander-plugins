@@ -11,7 +11,7 @@ import (
 
 // plug is a plugin's file: its header (size: its memory), then code at Entry.
 func plug(size int, code ...byte) []byte {
-	return append([]byte{'Q', 'C', 'P', Version, 0, byte(size), byte(size >> 8)}, code...)
+	return append([]byte{'Q', 'C', 'P', Version, 0, byte(size), byte(size >> 8), 0, 0}, code...)
 }
 
 // fileOf is a file of n bytes, its bytes told apart.
@@ -31,11 +31,11 @@ func started(tt *testing.T, plugin, file []byte) *Host {
 	return h
 }
 
-// The probe on the host: each step's results as the contract tells them (QC's own: src/plugins' TestPluginHost).
+// Check the interface's expected register results and flags for each probe step.
 func TestHostProbe(tt *testing.T) {
 	file := fileOf(1000)
 	plugin, steps := Probe(len(file))
-	h := &Host{Plugin: plugin, File: file, Name: "TEST.PRB", LongName: "Long name.prb", Music: MusicNoLoop}
+	h := &Host{Plugin: plugin, File: file, Name: "TEST.PRB", LongName: "Long name.prb", Music: MusicNoLoop, Controls: 5, Pointer: 0x8c1c}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Equal(tt, ReasonEnd, h.Reason)
@@ -48,10 +48,12 @@ func TestHostProbe(tt *testing.T) {
 	want := map[string]ProbeResult{
 		"ValVersion": {BC: 0x1111, DE: 0x2222, HL: Version}, "ValPages": ok(1), "ValMusic": ok(MusicNoLoop),
 		"ValMusic put all": {BC: 0x1111, DE: 0x2222, HL: 0xFFFF}, "ValMusic as kept": ok(0x72),
-		"ValMusic none": ok(0), "Get 9": err(ErrUnknown), "Get ValMachine": err(ErrUnknown),
+		"ValMusic none": ok(0), "Get 3": err(ErrUnknown), "Get ValMachine": ok(0), "ValLook": ok(0), "Put ValView": ok(0), "ValView": ok(9),
+		"ValPointer": ok(0x8c1c), "Put ValPointer": err(ErrUnknown),
 		"Put ValVersion": err(ErrUnknown), "Put ValPages": err(ErrUnknown), "Put ValLongName": err(ErrUnknown),
-		"Put ValControls": err(ErrUnknown), "Put ValError": ok(ProbeText), "Get ValError": err(ErrUnknown),
-		"Call 6": err(ErrUnknown), "Call 40": err(ErrUnknown), "FnPage past the pages": err(ErrParameter),
+		"Put ValControls": ok(0), "ValLaunchKey": ok(0), "Put ValLaunchKey": ok(0),
+		"Put non-byte launch key": err(ErrParameter), "Put ValError": ok(ProbeText), "Get ValError": err(ErrUnknown),
+		"FnMouse": ok(0), "Call 40": err(ErrUnknown), "FnPage past the pages": err(ErrParameter),
 		"FnPage 0": {BC: 0x1111, DE: 0x2222, HL: 0}, "FnRead 300": read(300, 2), "its bytes": ok(word(file, 298)),
 		"FnRead past the end": err(ErrEnd), "FnRead 0": err(ErrParameter), "FnRead past the only page": err(ErrParameter),
 		"FnRead past the pages": err(ErrParameter), "FnRead the last block": read(1000-768, 4),
@@ -72,6 +74,8 @@ func TestHostProbe(tt *testing.T) {
 	}
 	assert.True(tt, strings.HasPrefix(h.Screen()[22], "Pro "), "FnPrint's 3 characters at x 0: %q", h.Screen()[22])
 	assert.Zero(tt, h.Music, "the music's settings put last: none")
+	assert.Equal(tt, byte(1), h.Controls, "only the click setting can change")
+	assert.Equal(tt, byte('j'), h.NextKey, "Put leaves the original launch key alone")
 }
 
 // The fast and slow paths have different shadow register guarantees, including when a selector fails.
@@ -97,13 +101,14 @@ func TestHostShadowRegisters(tt *testing.T) {
 		{"Get ValVersion", Get, ValVersion, 0, saved},
 		{"Get ValPages", Get, ValPages, 0, saved},
 		{"Get ValMusic", Get, ValMusic, 0, saved},
+		{"Get ValPointer without a mouse", Get, ValPointer, ErrNoDevice, saved},
 		{"Get ValControls", Get, ValControls, 0, slow},
 		{"Get ValLongName", Get, ValLongName, 0, slow},
 		{"Get ValError", Get, ValError, ErrUnknown, saved},
-		{"Get ValMachine", Get, ValMachine, ErrUnknown, slow},
+		{"Get ValMachine", Get, ValMachine, 0, slow},
 		{"Put ValError", Put, ValError, 0, saved},
 		{"Put ValMusic", Put, ValMusic, 0, saved},
-		{"Put ValVersion", Put, ValVersion, ErrUnknown, saved},
+		{"Put ValVersion", Put, ValVersion, ErrUnknown, slow},
 	} {
 		tt.Run(c.name, func(tt *testing.T) {
 			// DI; LD A,selector; CALL point; RET.
@@ -152,8 +157,8 @@ func TestHostEnd(tt *testing.T) {
 	}
 }
 
-// The plugin's entry as the contract gives it: IX the file's block (its name, extension, length, BlockEsx,
-// BlockWindow), the file's first 16K at #C000, SP its memory's end with End on it, IY #5C3A, IM 1, the interrupts on.
+// The plugin's entry as the contract gives it: IX the file's block (its name, extension, length, BlockEsx, a
+// reserved 0), the file's first 16K at #C000, SP its memory's end with End on it, IY #5C3A, IM 1, the interrupts on.
 func TestHostEntry(tt *testing.T) {
 	code := []byte{0xDD, 0x22, 0x00, 0x90, // LD (#9000),IX
 		0xED, 0x73, 0x02, 0x90, // LD (#9002),SP
@@ -161,18 +166,18 @@ func TestHostEntry(tt *testing.T) {
 		0xED, 0x57, 0xF5, 0xE1, 0x22, 0x06, 0x90, // LD A,I: PUSH AF: POP HL: LD (#9006),HL (P/V: IFF2)
 		0xC9}
 	file := fileOf(20000)
-	h := &Host{Plugin: plug(0x1200, code...), File: file, Name: "TUNE.PT3", Esx: true, Window: 0x13}
+	h := &Host{Plugin: plug(0x1200, code...), File: file, Name: "TUNE.PT3", Esx: true}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	m := h.M
 	assert.Equal(tt, uint16(BlockAt), m.Word(0x9000))
-	assert.Equal(tt, append([]byte("TUNE    PT3"), 0x20, 0x4E, 0, 1, 0x13), m.Bytes(BlockAt, 16), "the block")
+	assert.Equal(tt, append([]byte("TUNE    PT3"), 0x20, 0x4E, 0, 1, 0), m.Bytes(BlockAt, 16), "the block")
 	assert.Equal(tt, uint16(0x9200-2), m.Word(0x9002), "SP: End on the stack")
 	assert.Equal(tt, uint16(0x5C3A), m.Word(0x9004))
 	assert.NotZero(tt, m.Word(0x9006)&4, "the interrupts on")
 	assert.Equal(tt, file[:0x4000], m.RAM[0][:], "the file's first 16K at #C000")
 	assert.Equal(tt, byte(1), m.State().IM)
-	for _, version := range []byte{1, 2} {
+	for _, version := range []byte{0, 2} {
 		image := plug(0x1000, 0xC9)
 		image[3] = version
 		assert.ErrorIs(tt, (&Host{Plugin: image}).Start(), ErrNotPlugin, "version %d", version)
@@ -180,8 +185,9 @@ func TestHostEntry(tt *testing.T) {
 	assert.True(tt, errors.Is((&Host{Plugin: plug(0x4000, 0xC9)}).Start(), ErrNotPlugin), "past SizeMost")
 }
 
-// What the contract forbids, told: a write to #5B00-#5CFF, an OUT to #7FFD, QC's memory borrowed and not put back at
-// a call or at the end (#7F00 too: ErrNoQc); borrowed and put back, nothing.
+// What the contract forbids, told: a write to #5B00-#5CFF, an OUT to #7FFD but ValScreens' values, QC's paging not put
+// back after them (FnPage, FnPage7, FnScreenMain, FnScreenSecond) at another call or at the end, QC's memory borrowed
+// and not put back at a call or at the end (#7F00 too: ErrNoQc); borrowed and put back, nothing.
 func TestHostBroken(tt *testing.T) {
 	get := []byte{0x3E, ValVersion, 0xCD, Get & 0xFF, Get >> 8, 0xF5, 0xE1, 0x22, 0x00, 0x90} // Get ValVersion: AF to #9000
 	for _, c := range []struct {
@@ -191,9 +197,17 @@ func TestHostBroken(tt *testing.T) {
 		noQc   bool
 	}{
 		{"#5B10", []byte{0xAF, 0x32, 0x10, 0x5B, 0xC9}, "a write to #5B10", false},
+		{"key slots freed", []byte{0x3E, 0xFF, 0x32, 0x00, 0x5C, 0x32, 0x04, 0x5C, 0xC9}, "", false},
+		{"key slot written", []byte{0xAF, 0x32, 0x00, 0x5C, 0xC9}, "a write to #5C00", false},
 		{"at Size", []byte{0xAF, 0x32, 0x00, 0x91, 0xC9}, "a write past plugin Size to #9100", false},
 		{"inside Size", []byte{0xE1, 0x31, 0x50, 0x90, 0xE5, 0xAF, 0x32, 0xFF, 0x90, 0xC9}, "", false},
-		{"#7FFD", []byte{0x01, 0xFD, 0x7F, 0x3E, 0x17, 0xED, 0x79, 0xC9}, "an OUT to #7FFD (#17)", false},
+		{"#7FFD", []byte{0x01, 0xFD, 0x7F, 0x3E, 0x18, 0xED, 0x79, 0xC9}, "an OUT to #7FFD (#18)", false},
+		{"#7FFD #17 left", []byte{0x01, 0xFD, 0x7F, 0x3E, 0x17, 0xED, 0x79, 0xC9},
+			"QC's paging not back (#7FFD written) at the end", false},
+		{"#7FFD #1D, FnKey", []byte{0x01, 0xFD, 0x7F, 0x3E, 0x1D, 0xED, 0x79, 0x3E, FnKey, 0xCD, Call & 0xFF, Call >> 8,
+			0xC9}, "QC's paging not back (#7FFD written) at #5B84 with A 4", false},
+		{"#7FFD #1D, FnPage", []byte{0x01, 0xFD, 0x7F, 0x3E, 0x1D, 0xED, 0x79, 0x2E, 0x00, 0x3E, FnPage, 0xCD, Call & 0xFF,
+			Call >> 8, 0xC9}, "", false},
 		{"#6000 put back", []byte{0x3A, 0x00, 0x60, 0xF5, 0xAF, 0x32, 0x00, 0x60, 0xF1, 0x32, 0x00, 0x60, 0xC9}, "", false},
 		{"#6000 left", []byte{0xAF, 0x32, 0x00, 0x60, 0xC9}, "QC's memory not in place at the end: #6000", false},
 		{"#7F00 taken", append([]byte{0xAF, 0x32, 0x00, 0x7F}, append(get, 0x3E, 0xA5, 0x32, 0x00, 0x7F, 0xC9)...),
@@ -283,7 +297,7 @@ func TestHostAs(tt *testing.T) {
 		0x3E, ReasonNotMine, 0xC3, Exit&0xFF, Exit>>8)
 	file := fileOf(20000)
 	h := &Host{Plugin: detector(5), File: file, Name: "TUNE.C", Esx: true,
-		Files: []any{"SYS/QC/PLUGINS/XYZ", taker, "SYS/QC/PLUGINS/5", notMine}}
+		Files: []any{"SYS/QC/PLUGINS/MENU.INI", []byte("SIZE5:5\r\nXYZ:xyz\r\n"), "SYS/QC/PLUGINS/XYZ", taker, "SYS/QC/PLUGINS/SIZE5", notMine}}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Equal(tt, ReasonEnd, h.Reason, "XYZ's end")
@@ -296,7 +310,7 @@ func TestHostAs(tt *testing.T) {
 	assert.Equal(tt, file[1:0x4000], h.M.RAM[0][1:0x4000])
 	assert.Equal(tt, byte(0x77), h.M.Peek(0x4000), "the length's plugin first")
 
-	h = &Host{Plugin: detector(5), File: file, Name: "TUNE.C", Files: []any{"SYS/QC/PLUGINS/5", notMine}}
+	h = &Host{Plugin: detector(5), File: file, Name: "TUNE.C", Files: []any{"SYS/QC/PLUGINS/MENU.INI", []byte("SIZE5:5\r\n"), "SYS/QC/PLUGINS/SIZE5", notMine}}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Equal(tt, ReasonNotMine, h.Reason, "the length's plugin alone, not its: the end")
@@ -308,12 +322,12 @@ func TestHostAs(tt *testing.T) {
 	assert.Equal(tt, ReasonAs, h.Reason, "no plugin: back to the panels")
 	assert.Equal(tt, "XYZ", h.AsExt)
 
-	h = &Host{Plugin: detector(0x4001), File: file, Name: "TUNE.C", Files: []any{"SYS/QC/PLUGINS/XYZ", taker}}
+	h = &Host{Plugin: detector(0x4001), File: file, Name: "TUNE.C", Files: []any{"SYS/QC/PLUGINS/MENU.INI", []byte("XYZ:xyz\r\n"), "SYS/QC/PLUGINS/XYZ", taker}}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Equal(tt, []string{"ReasonAs with the length 16385"}, h.Broken)
 
-	h = &Host{Plugin: detector(0x4001), File: file, Name: "TUNE.C", Pages: 2, Files: []any{"SYS/QC/PLUGINS/XYZ", taker}}
+	h = &Host{Plugin: detector(0x4001), File: file, Name: "TUNE.C", Pages: 2, Files: []any{"SYS/QC/PLUGINS/MENU.INI", []byte("XYZ:xyz\r\n"), "SYS/QC/PLUGINS/XYZ", taker}}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Empty(tt, h.Broken, "16K and a byte in two pages")
@@ -341,17 +355,17 @@ func TestHostInPages(tt *testing.T) {
 	assert.Error(tt, h.Start(), "past the pages")
 }
 
-// A packed file's extension X_Y goes to its packer's key X_ (the link P_._HR), in either case; ReasonAs's extension of
-// a TR-DOS type ("m  ") to the type's key (M), its spaces left out.
+// A packed file's extension X_Y goes to its packer's key X_ (the link UnHrust:p_), in either case; ReasonAs's extension
+// of a TR-DOS type ("m  ") to the type's key (M), its spaces left out.
 func TestHostPackedKey(tt *testing.T) {
 	end := plug(0x1100, 0xC9)
-	files := []any{"SYS/QC/PLUGINS/_HR", end, "SYS/QC/PLUGINS/P_._HR", []byte{}}
+	files := []any{"SYS/QC/PLUGINS/MENU.INI", []byte("UNHRUST:p_\r\n"), "SYS/QC/PLUGINS/UNHRUST", end}
 	assert.Len(tt, pluginsFor("SONG.P_M", 100, files), 1)
 	assert.Len(tt, pluginsFor("SONG.p_c", 100, files), 1)
 	assert.Empty(tt, pluginsFor("SONG.PTM", 100, files))
 	detector := plug(0x1100, 0xDD, 0x36, 8, 'm', 0xDD, 0x36, 9, ' ', 0xDD, 0x36, 10, ' ', // the type m
 		0xDD, 0x36, 11, 1, 0xDD, 0x36, 12, 0, 0xDD, 0x36, 13, 0, 0x3E, ReasonAs, 0xC3, Exit&0xFF, Exit>>8)
-	h := &Host{Plugin: detector, File: fileOf(300), Name: "SONG.p_m", Files: []any{"SYS/QC/PLUGINS/M", end}}
+	h := &Host{Plugin: detector, File: fileOf(300), Name: "SONG.p_m", Files: []any{"SYS/QC/PLUGINS/MENU.INI", []byte("M:m\r\n"), "SYS/QC/PLUGINS/M", end}}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Equal(tt, ReasonEnd, h.Reason, "M's end")
