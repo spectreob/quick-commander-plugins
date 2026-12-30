@@ -340,12 +340,13 @@ lengthKnown
         or h
         or l
         jr z,percentSet
-        call bottomRow
+        ld de,ShownLength
+        call bottomRowOf
         ld a,100
         jr z,percentSet
         call percentOf
         ex de,hl
-        ld hl,textBytes
+        ld hl,ShownLength
         call percentOf
         sbc hl,de
         push hl
@@ -408,6 +409,9 @@ shownPercent equ $+1
 percentUnknown equ 101
 
 lengthFound
+        ld a,(zxActive)
+        or a
+        ret z                   ;#FF is a valid high byte for an uncompressed file
         ld hl,textBytes
         ld de,ShownLength
         call copyOffset
@@ -526,7 +530,7 @@ decimalPrint
         ret
 
 percentOf
-        ld a,(textBytes+2)
+        ld a,(ShownLength+2)
         or a
         jr z,percentBytes
         inc hl
@@ -538,11 +542,13 @@ percentBytes
         ret
 
 bottomRow
+        ld de,textBytes
+bottomRowOf
         ld hl,(TopRow)
         call prevRow
         push hl
         call offsetAt
-        call atTextBytes
+        call sameAt
         pop hl
         ret
 

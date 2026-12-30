@@ -1,10 +1,13 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; MOD telemetry, past the key check. Issue one command at most, with no drawing after sending it.
-; The first byte is checked on later frames. Once a packet starts, drain its tail in the same frame.
+; MOD telemetry, past the key check. Issue one command at most, then wait for its reply in the same frame, ReplyReads
+; at most: the card mixes no music from a packet's command until its first byte is read. A later reply is taken on the
+; next frames. Once a packet starts, drain its tail in the same frame.
 
 FirstPoll       equ 5
-ReplyFrames     equ 4
+ReplyFrames     equ 5           ;the command's frame among them
+ReplyReads      equ 600         ;a frame's reads of the state, 58 T-states each: half a frame at 3.5 MHz
+PacketRest      equ 2           ;telemetryDelay past a packet: one frame with no command
 PacketPolls     equ 80          ;short wait for each byte of a packet whose first byte was ready
 
 updateView
@@ -64,7 +67,10 @@ issueTelemetry
         push af
         in a,(ports.Command)
         bit 0,a
-        jr nz,telemetryBusy     ;keep the old packet's count until its command is accepted
+        jr z,telemetryFree
+        pop af                  ;keep the old packet's count until its command is accepted
+        ret
+telemetryFree
         call discardTelemetry   ;an old reply, before issuing another command
         in a,(ports.Command)
         rla
@@ -80,8 +86,7 @@ telemetryIssue
         ld a,#60
 telemetryAdvance
         ld (telemetryNext),a
-        ld a,1
-        ld c,a
+        ld c,1
         ld a,b
         cp #63
         jr c,telemetrySize
@@ -93,16 +98,17 @@ telemetrySize
         ld (telemetryWait),a
         ld a,b
         out (ports.Command),a
-        ret
-telemetryBusy
-        pop af
-        ret
-
 telemetryReceive
+        ld bc,ReplyReads
+telemetryPending
         in a,(ports.Command)
         and #81
         cp #80
         jr z,telemetryReady
+        dec bc
+        ld a,b
+        or c
+        jr nz,telemetryPending
         ld hl,telemetryWait
         dec (hl)
         ret nz
@@ -115,24 +121,27 @@ telemetryReceived
         ld (telemetryWait),a
         ld a,(telemetryCommand)
         jr c,telemetryFailed
+        sub #60
         ld b,a
         ld a,(telemetryReply)
-        ld c,a
-        ld a,b
-        cp #60
-        ld a,c
         jp z,positionReply
-        ld a,b
-        cp #61
-        ld a,c
+        dec b
         jp z,rowReply
-        ld a,b
-        cp #62
-        ld a,c
+        dec b
         jp z,checkRow
-        ld a,b
-        cp #63
-        jr nz,levelsReply
+; Without all the position queries between the packets, leave the card a frame after each: at a faster clock the wait
+; above covers less of the frame, and a slow reply holds the card till the next one.
+        ld a,(positionLength)
+        or a
+        jr z,restCard
+        ld a,(rowsEnabled)
+        or a
+        jr nz,packetReceived
+restCard
+        ld a,PacketRest
+        ld (telemetryDelay),a
+packetReceived
+        djnz levelsReply        ;#64
         ld hl,telemetryReply
         ld de,channelNotes
         ld bc,4
@@ -141,7 +150,7 @@ telemetryReceived
 
 telemetryFailed
         ld hl,telemetryDelay
-        ld (hl),ReplyFrames+1   ;allow a late reply to arrive before the next optional command
+        ld (hl),ReplyFrames     ;allow a late reply to arrive before the next optional command
         cp #60
         jp z,disablePosition
         cp #63
@@ -194,7 +203,7 @@ telemetryPoll
         ret
 
 ; Four notes and their volumes. MOD's periods 856..113 are notes #24..#47 in GS.
-; Fold 36 notes into 31 bands. The larger value wins when channels share a band.
+; Fold 36 notes into 23 bands, the top one of 3 notes. The larger value wins when channels share a band.
 levelsReply
         ld a,(analyzerShown)
         or a
@@ -229,13 +238,18 @@ analyzeNote
         add a,b
         ld b,a                   ;height 1..14
         ld a,e
+        inc a
 foldNote
-        sub 7
+        sub 3
         jr c,bandFound
         dec e
         jr foldNote
 bandFound
         ld a,e
+        cp BarsShown
+        jr c,bandShown
+        ld a,BarsShown-1
+bandShown
         add a,a
         add a,a
         ld l,a

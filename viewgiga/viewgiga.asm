@@ -19,7 +19,7 @@ File            equ #C000       ;the picture: the first screen, then the second
 StackRoom       equ 64          ;our calls and the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockLength+2) ;its length alone (13824: a link of an extension may send another file)
@@ -81,6 +81,8 @@ ready
         call slideshow.Once
         call nz,swapIcons
         ld e,0                  ;the screen shown
+waitIn
+        call slideshow.WaitPageIn
 frame
         ei
         halt
@@ -95,6 +97,7 @@ frame
 frameKey
         call slideshow.RawKey
         jr z,noKey
+        call slideshow.WaitPageOut
         cp " "
         jr z,switchSingle
         cp "l"
@@ -103,7 +106,7 @@ frameKey
         call slideshow.Toggle
         call swapIcons
         pop de
-        jr frame
+        jr waitIn
 switchSingle
         ld a,(single)
         or a
@@ -116,7 +119,7 @@ switchSingle
         call drawSingle
         call slideshow.Once
         call nz,swapIcons
-        jr frame
+        jr waitIn
 leaveSpace
         ld a," "
         jr leaveKey
@@ -125,6 +128,7 @@ noKey
         jr z,timed
         call picture.Left
         jr nz,leaveMouse
+        call slideshow.WaitPageOut
         push de
         call slideshow.Once
         call nz,swapIcons
@@ -132,10 +136,10 @@ noKey
         call slideshow.Once
         call nz,swapIcons
         pop de
-        jr frame
+        jr waitIn
 timed
         call slideshow.Expired
-        jr nc,frame
+        jr nc,waitIn
         ld a,13                 ;same as Enter
 leaveKey
         call mainScreen

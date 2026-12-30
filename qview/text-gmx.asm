@@ -1,6 +1,7 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
 ; GMX graphics, using the file window briefly for each video plane.
+
 gmxPitch        equ textColumns*8
 gmxFrame        equ gmxPitch*(screenRows+1)
 gmxFrames       equ #5C78       ;BASIC FRAMES, low byte
@@ -15,19 +16,8 @@ gmxFormerInfo   dw 0
 gmxNewInfo      dw 0
 
 gmxPrepare
-        ld a,plugin.ValPages
-        call plugin.Get
-        ret c
-        ld a,l
-        cp 4
-        ret c
         ld a,plugin.ValMachineCaps
         call plugin.Get
-        ret c
-        ld a,l
-        bit 2,a
-        scf
-        ret z
         ld a,h
         and #F0
         ld (gmxMode),a
@@ -37,8 +27,9 @@ wideOn
         ld a,(gmxActive)
         or a
         ret nz
-        inc a
+        dec a
         ld (gmxActive),a
+        call InitGmxMouse
         call GmxAttributes
         ld hl,#5800
         ld de,Window+gmxFrame
@@ -49,16 +40,13 @@ wideOn
         ld bc,#180
         ldir
         call gmxBlankZx
-        ld hl,Window
-        ld bc,gmxFrame
         xor a
-        call gmxFill
+        call gmxFillFrame
         call GmxAttributes
-        ld hl,Window
-        ld bc,gmxFrame
         ld a,(bodyColour)
-        call gmxFill
+        call gmxFillFrame
         call gmxBackPage
+        ld a,(gmxMode)
         call gmxTiming
         jp gmxShow
 
@@ -70,8 +58,6 @@ TxtExit
         or a
         jr z,gmxExit
         call gmxHide
-        xor a
-        ld (gmxShown),a
         ld a,#11
         ld (GmxVideoPort),a
         call GmxAttributes
@@ -88,15 +74,13 @@ gmxExit
         pop af
         jp plugin.Exit
 
-; Slow QC calls use the ZX screen with black attributes, keeping the panels hidden.
+; The graphics stay through the slow calls; QC shows the Spectrum's black screen itself for a question on a disk error.
 TxtRead
         ld a,d
         ld (gmxReadPage),a
+        ld a,low plugin.Call
+        ld (gmxInvoke),a
         ld a,plugin.FnRead
-        push hl
-        ld hl,plugin.Call
-        ld (gmxInvoke),hl
-        pop hl
         call gmxSlow
         ret c
         push af
@@ -121,22 +105,12 @@ gmxReadDone
         ret
 
 TxtPut
-        push hl
-        ld hl,plugin.Put
-        ld (gmxInvoke),hl
-        pop hl
-gmxSlow
         push af
-        push bc
-        push de
-        push hl
-        ld a,(gmxActive)
-        or a
-        call nz,gmxHide
-        pop hl
-        pop de
-        pop bc
+        ld a,low plugin.Put
+        ld (gmxInvoke),a
         pop af
+        assert high plugin.Put == high plugin.Call
+gmxSlow
 gmxInvoke equ $+1
         call plugin.Call
         push af
@@ -152,26 +126,33 @@ gmxInvoke equ $+1
         pop af
         ret
 
+; After a slow call the graphics are off if QC has asked a question on a disk error.
 gmxResume
+        ld a,#7E
+        in a,(#FD)
+        cpl
+        and 8                   ;D3 reads back as written
+        ret z
         call gmxBlankZx
 gmxShow
         ld a,(gmxShown)
         call gmxSelect
         ld hl,(gmxOffset)
         call gmxScrollOut
-        ld b,#7E
         ld a,(gmxMode)
         or #88                  ;GMX graphics and turbo while the viewer is active
-        out (c),a
-        ret
+        jp gmxModeOut
 gmxHide
-        ld bc,#7EFD
         ld a,(gmxMode)
-        out (c),a
+        call gmxModeOut
         ld hl,0
         call gmxScrollOut
         xor a
         jp gmxSelect
+gmxFillFrame
+        ld hl,Window
+        ld bc,gmxFrame
+        jr gmxFill
 gmxBlankZx
         ld hl,#5800
         ld bc,#300
@@ -218,16 +199,14 @@ gmxScroll
         ld hl,0
         ld (gmxPending),hl
         push bc
-        ld de,infoRow*256
-        call gmxCell
+        call gmxInfoCell
         ld (gmxFormerInfo),hl
         pop bc
         ld hl,(gmxOffset)
         add hl,bc
         call gmxWrap
         ld (gmxOffset),hl
-        ld de,infoRow*256
-        call gmxCell
+        call gmxInfoCell
         ld (gmxNewInfo),hl
         call gmxMakeCopy
         call gmxBeamWait
@@ -297,11 +276,11 @@ gmxDelay
 
 gmxSpeed
         ld d,a
-        ld bc,#7EFD
         ld a,(gmxMode)
         and #70
         or d
-gmxSpeedOut
+gmxModeOut
+        ld bc,#7EFD
         out (c),a
         ret
 
@@ -334,8 +313,7 @@ gmxScrollOut
         ret
 
 wideClearInfo
-        ld de,infoRow*256
-        call gmxCell
+        call gmxInfoCell
         push hl
         call GmxPixels
         ld bc,gmxPitch
@@ -455,7 +433,9 @@ gmxWrap
         add hl,bc
         ret
 
-; HL = the address of visible row D, column E, on either plane.
+; HL = the address of visible row D, column E, on either plane (gmxInfoCell: the information row's start).
+gmxInfoCell
+        ld de,infoRow*256
 gmxCell
         ld a,d
         add a,a
@@ -476,22 +456,34 @@ gmxCell
         set 6,h
         ret
 
-MousePointer
-        ld a,(MouseVisible)
-        or a
-        ret z
-        call wideMouseCoords
-        call gmxCell
-        call GmxAttributes
-        ld de,textColumns
-        ld b,8
-gmxPointerLine
-        ld a,(hl)
-        xor #3F
-        ld (hl),a
+MouseRasterRemap equ GmxPixels
+MouseRasterEnd equ gmxBackPage
+MouseRasterStart
+        ld a,d
+        ld h,0
+        ld l,a
+        ld c,e
+        ld b,h
+        push bc
+        add hl,hl
+        add hl,hl
+        ld e,a
+        ld d,0
         add hl,de
-        djnz gmxPointerLine
-        jp gmxBackPage
+        dup 4
+        add hl,hl
+        edup
+        ld bc,(gmxOffset)
+        add hl,bc
+        call gmxWrap
+        pop bc
+        add hl,bc
+        ld bc,#C000
+        add hl,bc
+        ex de,hl
+        jp GmxPixels
+
+        include "../common/view-pointer-gmx.asm"
 
 ; Prepare ascending 16-byte copies while the beam is unconstrained. When run late in the frame, each copy
 ; stays behind the beam even if it starts before the last raster of the old body row has been scanned.

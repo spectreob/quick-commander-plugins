@@ -13,7 +13,7 @@ AttributeSize   equ 768
 ScreenSize      equ PixelSize+AttributeSize
 
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,0,0,0
+        pluginHeader Size,plugin.KindConvert,0,0,0,0
 Start
         ld a,(ix+plugin.BlockLength+2)
         or a

@@ -1,0 +1,61 @@
+Quick Commander 4.20
+====================
+
+A commander for the ZX Spectrum: TR-DOS disks, SD cards, a Gotek's USB stick and
+the tape.
+
+
+About
+-----
+
+Quick Commander (QC) is a file manager for the ZX Spectrum and its clones
+with 48K or more. It shows your floppy disks, SD cards, a Gotek's USB stick and
+your tape, and lets you run, view, edit, copy, pack and tidy them up with a few
+keys or the mouse.
+
+QC can read TR-DOS floppies, esxDOS cards, FAT cards, a Gotek USB stick and
+the tape. It reads and writes FAT12, FAT16 and FAT32 with long file names.
+TRD, SCL, TAP and TZX images open as folders. Files can be copied between
+media. Their names and types are converted for the destination medium.
+
+
+What's new in 4.20
+------------------
+
+- A new plugin interface, version 1 (4.10's was version 0): the kit has 50
+  plugins in place of 23. U lists the plugins that suit the file at the
+  cursor, with their descriptions; a line in USER.INI adds your own. 4.10's
+  plugins don't fit it: Quick Setup puts the new ones with QC.
+- On 48K QC has a drive's file panel and works with a Z-Controller's card and
+  a Gotek's stick. Under esxDOS most plugins work on 48K too, the editor and
+  the viewers among them.
+- QC sorts files and folders by name on cards and sticks (on 128K with this
+  kit's QC.OVR). Caps Shift+F finds a file by name prefix.
+- On 128K and more TAP and TZX tapes run with no esxDOS too: from a
+  Z-Controller's card, a Gotek's stick or a floppy.
+- E opens a text editor: find, go to a line, UTF-8 and Cyrillic. It saves in
+  place or as a new file.
+- QC handles RAM disk D in TR-DOS 6.10E, 6.11E, 6.11Q and 6.12E and the RAM
+  disks of ERS and vDOS on ZX Evo. TRD and SCL images from the card run
+  through the RAM disk.
+
+
+Features
+--------
+
+- All the tools for four drives: copying, erasing and renaming files, marking
+  them by a mask, renaming disks, squeezing deleted files out of a disk (Move
+  disk); disks of more than 160 tracks.
+- The main menu runs a disk's programs by Enter, or by Caps Shift and their
+  letter. Caps Shift+F opens Find. The file menu works with all disk files.
+- Plugins: viewers of texts, hex dumps, pictures (gigascreens,
+  multicolour, BMP on ATM, ZX Evo and a Scorpion with GMX), fonts and sprites;
+  players of ProTracker, Sound Tracker and other trackers, AY files, MOD and
+  WAV on General Sound; a text editor; a ZX0 packer; ZX0 and Hrust files
+  unpacked on the fly. Under esxDOS, .qp also runs compatible plugins from
+  BASIC 48.
+- Under esxDOS: the SD card's panel, its images and tapes. Quick Setup's T
+  enables QC as the image starter on first install. I toggles it, and A
+  enables AutoBoot at reset.
+- With no esxDOS: an SD card on a Z-Controller and a Gotek's USB stick; on 128K
+  and up QC mounts their TRD and SCL images in the Gotek and runs them.

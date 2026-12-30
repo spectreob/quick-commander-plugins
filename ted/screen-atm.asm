@@ -1,12 +1,11 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; TedATM's screen: the ATM Turbo 2+ and Baseconf text mode, 80x25 (common/atm-text.asm, as the text viewer's QViewATM):
+; TedATM's screen: the ATM Turbo 2+ and BaseConf text mode, 80x25 (common/atm-text.asm, as the text viewer's QViewATM):
 ; rows 0..22 the text, white on blue, 23 the status line and 24 the keys, black on yellow; the cursor its cell's colours
 ; complemented. While it is shown QC's text lanes are parked in plugin memory. They are restored
-; for QC's dialog and before leaving the editor.
+; before leaving the editor.
 
 AtmLines        equ 25
-QuestionBorder  equ 0           ;QC's question on QC's own screen: its black
 atmPlaneSize    equ AtmLines*AtmLane
 atmParkedSize   equ 4*atmPlaneSize+AtmShadowSize
 TextColour      equ #0F         ;white on blue
@@ -14,22 +13,16 @@ BarColour       equ #30         ;black on yellow
 CursorFlip      equ #3F         ;the ink and the paper swapped, their brightness kept (QViewATM's pointer's)
 atmRow          equ 64          ;a row's lane from the one above (atmRowAt's)
 
-; screenPrepare: CF unless QC drives ATM's video modes (ValMachineCaps' MachineAtmVideo); ERS's cp866 font checked.
-screenPrepare
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        ret c
-        bit 0,l
-        scf
-        ret z
-        assert plugin.MachineAtmVideo == 1
-        jp AtmFontCheck
+; screenPrepare: ERS's cp866 font checked. Out: CF as AtmFontCheck.
+screenPrepare   equ AtmFontCheck
 
 ; screenOn: blank lanes in place of QC's, the second screen in text mode.
 screenOn
         ld a,(atmShown)
-        or a
-        ret nz
+        dec a
+        ret z
+        dec a
+        jr z,atmTextOn
         ld hl,AtmParked
         ld de,AtmParked+1
         ld (hl)," "
@@ -41,11 +34,19 @@ screenOn
         ld bc,2*atmPlaneSize+AtmShadowSize-1
         ldir
         call AtmExchange
+atmTextOn
         ld a,plugin.FnScreenSecond
         call plugin.Call
         ld e,AtmModeText
         call AtmVideoMode
         ld a,1
+        ld (atmShown),a
+        ret
+
+; screenCover: before QC writes the file. QC leaves the text mode on and takes it off itself for a question on a disk
+; error. screenOn comes after the write.
+screenCover
+        ld a,2
         ld (atmShown),a
         ret
 
@@ -202,7 +203,7 @@ atmCursorAt
         ld (hl),a
         jp AtmBackPage
 
-atmShown        db 0
+atmShown        db 0            ;1 the text mode on, 2 QC may have taken it off (screenCover)
 
         include "../common/atm-text.asm"
         include "../common/gluk-cmos.asm"

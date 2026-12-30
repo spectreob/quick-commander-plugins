@@ -127,13 +127,25 @@ func TestKitChrGiga(tt *testing.T) {
 	}
 }
 
+// A picture cut short is told, whatever is left of it.
+func TestKitChrIncomplete(tt *testing.T) {
+	good := picture(4, 4, false)
+	for _, n := range []int{1, 6, 7, len(good) - 1} {
+		h := testkit.Start(tt, testkit.Spectrum128, false, "PIC.CH$", good[:n], "SYS/QC/PLUGINS/MENU.INI",
+			[]byte("VIEWCHR:ch$\r\n"), "SYS/QC/PLUGINS/VIEWCHR", testkit.Plugin(tt, "VIEWCHR"))
+		require.NoError(tt, h.Run(10))
+		assert.Equal(tt, testkit.ReasonError, h.Reason, "%d bytes", n)
+		assert.Equal(tt, "Incomplete file.", h.ErrorText, "%d bytes", n)
+		assert.Empty(tt, h.Broken)
+	}
+}
+
 // Not a picture of the format: QC's (ReasonNotMine).
 func TestKitChrNotMine(tt *testing.T) {
 	good := picture(4, 4, false)
 	for name, f := range map[string][]byte{
 		"signature": append([]byte("chr!"), good[4:]...), "kind": append(append([]byte{}, good[:6]...), append([]byte{8},
-			good[7:]...)...), "no width": append([]byte("chr$\x00\x04\x09"), good[7:]...), "short": good[:len(good)-1],
-		"header alone": good[:6],
+			good[7:]...)...), "no width": append([]byte("chr$\x00\x04\x09"), good[7:]...),
 	} {
 		tt.Run(name, func(tt *testing.T) {
 			testkit.Declined(tt, "PIC.CH$", f, "SYS/QC/PLUGINS/MENU.INI", []byte("VIEWCHR:ch$\r\n"), "SYS/QC/PLUGINS/VIEWCHR", testkit.Plugin(tt, "VIEWCHR"))

@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; A 4-bit BMP with no compression on an extended screen, the part the builds share (bma: ATM2 and Baseconf's EGA, bms:
+; A 4-bit BMP with no compression on an extended screen, the part the builds share (bma: ATM2 and BaseConf's EGA, bms:
 ; TS-Conf's 16 colours, bmg: GMX's 640x200 in the Spectrum's colours). The file is read whole into the plugin's pages
 ; (its byte N in page N/16384), then put on a screen of ScreenWidth x ScreenHeight pixels line by line: Line holds a
 ; screen line's bytes as the file has them (two pixels a byte, the left one in the high bits), colour 0 in the margins,
@@ -347,10 +347,10 @@ bmpSign
         sub b
         add a,8
         ret nc
-        add a,low approxPixels
+        add a,low ApproxPixels
         ld l,a
-        ld h,high approxPixels
-        assert high approxPixels == high (approxPixels+7)
+        ld h,high ApproxPixels
+        assert high ApproxPixels == high (ApproxPixels+7)
         ld c,(hl)
         ld a,(ScreenWidth)      ;the line's bytes 160 or 128: 320's low byte halved, 256's 0, bit 7 set
         rra

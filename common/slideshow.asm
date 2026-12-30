@@ -139,4 +139,5 @@ music   db 0
 Timer   dw 0
 armed   db 0
 
+        include "../common/wait-page.asm"
         endmodule

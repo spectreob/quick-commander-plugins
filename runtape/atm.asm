@@ -56,9 +56,8 @@ Prepare
         ld hl,win2
         ld (window+tr.tsTape.logicPort2-tr.tsTape.Logic),hl
         ld hl,resetImage
-        ld de,window+tr.tsTape.resetImage-tr.tsTape.Logic
-        ld bc,resetSize
-        ldir
+        ld c,resetSize
+        call tr.tsTape.InstallReset
         ld a,1
         ld (window+tr.tsTape.atmMode-tr.tsTape.Logic),a
         ld hl,#4000
@@ -86,16 +85,9 @@ Prepare
         ld a,(tr.tsTape.romPages+1)
         call ramCode
         ld (window+tr.tsTape.gateBank),a
-        ld hl,window+tr.tsTape.romLoad
-        ld de,window+tr.tsTape.nativeLoad
-        ld bc,tr.tsTape.romContinue-tr.tsTape.romLoad
-        ldir
-        ld hl,tr.tsTape.hookImage
-        ld de,window+tr.tsTape.romLoad
-        ld bc,tr.tsTape.hookSize
-        ldir
-        ld hl,tr.tsTape.GateReset
-        call tr.tsTape.putJump
+        xor a                   ;this copy offers reset only
+        ld (window+tr.tsTape.GateExitMark),a
+        call tr.tsTape.romHooked
         call tr.tsTape.tapeKeyboard
         call tr.baseTape.InstallAtmDos
         ld a,(tr.tsTape.romPages+2)
@@ -133,8 +125,7 @@ resetImage
         ld bc,normalSystem
         ld a,systemValue
         out (c),a
-        rst 0
 resetSize       equ $-resetImage
-        assert resetSize <= tr.tsTape.resetSize
+        assert resetSize <= tr.tsTape.ResetRoom
 
         endmodule

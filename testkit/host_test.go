@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 
 // plug is a plugin's file: its header (size: its memory), then code at Entry.
 func plug(size int, code ...byte) []byte {
-	return append([]byte{'Q', 'C', 'P', Version, 0, byte(size), byte(size >> 8), 0, 0}, code...)
+	return append([]byte{'Q', 'C', 'P', Version, 0, byte(size), byte(size >> 8), 0, 0, 0, 0, 0}, code...)
 }
 
 // fileOf is a file of n bytes, its bytes told apart.
@@ -35,7 +36,8 @@ func started(tt *testing.T, plugin, file []byte) *Host {
 func TestHostProbe(tt *testing.T) {
 	file := fileOf(1000)
 	plugin, steps := Probe(len(file))
-	h := &Host{Plugin: plugin, File: file, Name: "TEST.PRB", LongName: "Long name.prb", Music: MusicNoLoop, Controls: 5, Pointer: 0x8c1c}
+	h := &Host{Plugin: plugin, File: file, Name: "TEST.PRB", LongName: "Long name.prb", Folder: "/",
+		Music: MusicNoLoop, Controls: 5, Pointer: 0x8c1c}
 	require.NoError(tt, h.Start())
 	require.NoError(tt, h.Run(0))
 	assert.Equal(tt, ReasonEnd, h.Reason)
@@ -61,6 +63,7 @@ func TestHostProbe(tt *testing.T) {
 		"the bytes in plugin memory": ok(word(file, 16)), "FnRead beyond plugin size": err(ErrParameter),
 		"FnRead into the resident": err(ErrParameter), "FnRead into plugin memory at EOF": err(ErrEnd),
 		"ValLongName": ok(13), "its characters": ok(word([]byte("Lo"), 0)),
+		"ValFolder": ok(1), "the folder": ok(word([]byte("/\x00"), 0)), "ValFolder past the memory": err(ErrParameter),
 		"its end": ok(word([]byte(" n"), 0)), "FnKey none": {AF: 0x0040},
 		"FnPrint": {DE: 0x1600, HL: ProbeText + 3}, "FnScreenSecond": kept, "FnScreenMain": kept, "FnPage7": kept,
 	}
@@ -102,10 +105,11 @@ func TestHostShadowRegisters(tt *testing.T) {
 		{"Get ValPages", Get, ValPages, 0, saved},
 		{"Get ValMusic", Get, ValMusic, 0, saved},
 		{"Get ValPointer without a mouse", Get, ValPointer, ErrNoDevice, saved},
-		{"Get ValControls", Get, ValControls, 0, slow},
+		{"Get ValControls", Get, ValControls, 0, saved},
 		{"Get ValLongName", Get, ValLongName, 0, slow},
+		{"Get ValFolder of a drive's file", Get, ValFolder, ErrParameter, slow},
 		{"Get ValError", Get, ValError, ErrUnknown, saved},
-		{"Get ValMachine", Get, ValMachine, 0, slow},
+		{"Get ValMachine", Get, ValMachine, 0, saved},
 		{"Put ValError", Put, ValError, 0, saved},
 		{"Put ValMusic", Put, ValMusic, 0, saved},
 		{"Put ValVersion", Put, ValVersion, ErrUnknown, slow},
@@ -116,7 +120,7 @@ func TestHostShadowRegisters(tt *testing.T) {
 			h := started(tt, plug(0x300, code...), fileOf(100))
 			s := h.M.State()
 			s.BC = 0x0100 // one character for FnPrint or one block for FnRead
-			if c.point == Get && c.selector == ValLongName {
+			if c.point == Get && (c.selector == ValLongName || c.selector == ValFolder) {
 				s.HL = 0x8100
 			}
 			s.AF2, s.BC2, s.DE2, s.HL2 = saved[0], saved[1], saved[2], saved[3]
@@ -125,6 +129,52 @@ func TestHostShadowRegisters(tt *testing.T) {
 			require.Equal(tt, []Done{{c.point, c.selector, c.err}}, h.Done)
 			s = h.M.State()
 			assert.Equal(tt, c.want, [4]uint16{s.AF2, s.BC2, s.DE2, s.HL2})
+		})
+	}
+}
+
+// FnLoadAsset reads a file from beside the plugin into a page and gives its length; a name out of the plugin's first
+// piece, a page or a limit out of range and a file over the limit are ErrParameter, a missing file is ErrRead.
+func TestHostLoadAsset(tt *testing.T) {
+	font := bytes.Repeat([]byte("font"), 100)
+	const name = 0x8080
+	for _, c := range []struct {
+		name  string
+		asset string
+		at    uint16
+		page  int
+		most  uint16
+		err   byte
+	}{
+		{"whole", "TEST    FNT", name, 1, 400, 0},
+		{"any case", "test    fnt", name, 1, 0x4000, 0},
+		{"the first piece's last bytes", "TEST    FNT", 0xA300 - 11, 1, 400, 0},
+		{"past the first piece", "TEST    FNT", 0xA300 - 10, 1, 400, ErrParameter},
+		{"over the limit", "TEST    FNT", name, 1, 399, ErrParameter},
+		{"no limit", "TEST    FNT", name, 1, 0, ErrParameter},
+		{"no such page", "TEST    FNT", name, 3, 400, ErrParameter},
+		{"a path", "../TEST FNT", name, 1, 400, ErrParameter},
+		{"no name", "        FNT", name, 1, 400, ErrParameter},
+		{"missing", "OTHER   FNT", name, 1, 400, ErrRead},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			// LD A,FnLoadAsset; CALL Call; RET.
+			code := []byte{0x3E, FnLoadAsset, 0xCD, byte(Call & 0xFF), byte(Call >> 8), 0xC9}
+			h := started(tt, plug(0x2800, code...), fileOf(100))
+			h.Pages = 3
+			h.Files = []any{"SYS/QC/PLUGINS/TEST.FNT", font}
+			h.M.Load(c.at, []byte(c.asset))
+			s := h.M.State()
+			s.HL, s.BC, s.DE = c.at, c.most, uint16(c.page)<<8
+			h.M.SetState(s)
+			require.NoError(tt, h.Run(0))
+			require.Empty(tt, h.Broken)
+			require.Equal(tt, []Done{{Call, FnLoadAsset, c.err}}, h.Done)
+			if c.err == 0 {
+				s = h.M.State()
+				assert.Equal(tt, [2]uint16{400, 400}, [2]uint16{s.HL, s.BC}, "the length")
+				assert.Equal(tt, font, h.Page(1)[:len(font)])
+			}
 		})
 	}
 }
@@ -177,12 +227,16 @@ func TestHostEntry(tt *testing.T) {
 	assert.NotZero(tt, m.Word(0x9006)&4, "the interrupts on")
 	assert.Equal(tt, file[:0x4000], m.RAM[0][:], "the file's first 16K at #C000")
 	assert.Equal(tt, byte(1), m.State().IM)
-	for _, version := range []byte{0, 2} {
+	for _, version := range []byte{0, Version - 1, Version + 1} {
 		image := plug(0x1000, 0xC9)
 		image[3] = version
 		assert.ErrorIs(tt, (&Host{Plugin: image}).Start(), ErrNotPlugin, "version %d", version)
 	}
 	assert.True(tt, errors.Is((&Host{Plugin: plug(0x4000, 0xC9)}).Start(), ErrNotPlugin), "past SizeMost")
+	image := plug(0x1000, 0xC9)
+	image[9] = 3
+	assert.ErrorIs(tt, (&Host{Plugin: image, Pages: 2}).Start(), ErrNotPlugin, "a page more than there are")
+	assert.NoError(tt, (&Host{Plugin: image, Pages: 3}).Start(), "as many pages as there are")
 }
 
 // What the contract forbids, told: a write to #5B00-#5CFF, an OUT to #7FFD but ValScreens' values, QC's paging not put

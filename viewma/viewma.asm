@@ -20,6 +20,7 @@
 ; Build: just build in the plugins' folder, or sjasmplus viewma/viewma.asm (writes the file VIEWMA).
         device ZXSPECTRUM128
         include "../plugin.asm"
+        include "../common/picture-speed.inc"
         module mgh
 
 ScreenAttrs     equ #5800
@@ -34,7 +35,7 @@ AttrsInWindow   equ #4000-AttrsAt ;the window's part of them
 StackRoom       equ 96          ;our calls, QC's FnRead, the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockEsx)
@@ -149,6 +150,8 @@ ready
         call slideshow.Once
         call nz,swapIcons
         ld e,0                  ;the screen shown
+waitIn
+        call slideshow.WaitPageIn
 frame
         ei
         halt
@@ -170,15 +173,16 @@ frame
 frameKey
         call slideshow.RawKey
         jr z,noKey
+        call slideshow.WaitPageOut
         cp " "
         jr z,switchSingle
         cp "l"
         jr nz,leaveKey
         push de
-        call slideshow.Toggle
+        call toggleShow
         call swapIcons
         pop de
-        jr frame
+        jr waitIn
 switchSingle
         ld a,(single)
         or a
@@ -191,13 +195,13 @@ switchSingle
         call drawSingle
         call slideshow.Once
         call nz,swapIcons
-        jr frame
+        jr waitIn
 leaveSpace
         ld a," "
         jr leaveKey
 noKey
         call slideshow.Expired
-        jr nc,frame
+        jr nc,waitIn
         ld a,13                 ;same as Enter
 leaveKey
         push af
@@ -459,6 +463,66 @@ plain                           ;N = 8: the pixels and the rows' attributes as t
 sides           dw 0
 attrs           dw 0            ;the screen's attributes at Stash
 
+; Keeping the slideshow setting can swap QC back into the shadow screen's bank.
+; Preserve that screen in working page 0, below the exact modes' interrupt table.
+toggleShow
+        ld a,(single)
+        or a
+        jp nz,slideshow.Toggle
+        ld a,plugin.FnScreenMain
+        call plugin.Call
+        xor a
+        call copyShadow
+        call slideshow.Toggle
+        ld a,1
+copyShadow                      ;A = 0 saves the shadow screen; 1 restores it. Leaves page 0 in.
+        ld (shadowRestore),a
+        ld hl,Window
+shadowBlock
+shadowRestore equ $+1
+        ld a,0
+        or a
+        jr nz,shadowFromWork
+        call shadowPage
+        call shadowRead
+        call shadowWork
+        jr shadowWrite
+shadowFromWork
+        call shadowWork
+        call shadowRead
+        call shadowPage
+shadowWrite
+        ex de,hl
+        ld hl,ShadowBuffer
+        ld bc,ShadowBlockSize
+        ldir
+        ex de,hl
+        ld a,h
+        cp high (Window+ScreenBytes)
+        jr c,shadowBlock
+        jp page0
+shadowRead
+        push hl
+        ld de,ShadowBuffer
+        ld bc,ShadowBlockSize
+        ldir
+        pop hl
+        ret
+shadowPage
+        ld a,plugin.FnPage7
+        jp plugin.Call
+
+shadowWork
+        push hl
+        call page0
+        pop hl
+        ret
+
+ScreenBytes     equ ScreenPixels+768
+ShadowBlockSize equ 64
+        assert Window+ScreenBytes <= ExactTable
+        assert ScreenBytes % #100 == 0 && #100 % ShadowBlockSize == 0
+
 swapIcons
         ld de,slidecell.Main
         ld hl,originalMain
@@ -498,6 +562,7 @@ gigaPrepare
         ld de,SaveArea
         ld bc,SaveSize
         ldir
+        picture_speed plugin.TurboExact
         call ExactMeasure
         push af
         call ExactOff
@@ -505,6 +570,7 @@ gigaPrepare
         ld de,ExactTable
         ld bc,SaveSize
         ldir
+        picture_speed plugin.TurboStartup
         pop af
         ei
         ret
@@ -524,6 +590,7 @@ gigaShow
         call slideshow.Start
         call slideshow.Once
         call nz,gigaIcons
+        picture_speed plugin.TurboExact
 gigaOn
         call ExactIm2
 gigaFrameNext
@@ -558,7 +625,7 @@ gigaBufSet
         pop af
         cp "l"
         jp nz,leaveKey
-        call slideshow.Toggle
+        call toggleShow
         call gigaIcons
         jr gigaOn
 gigaNoKey
@@ -876,7 +943,9 @@ originalSecond
         endmodule
 CodeEnd
         module mgh
-        align 256               ;past the file's code, in the plugin's memory alone
+ShadowBuffer    equ $
+        defs ShadowBlockSize    ;scratch, past the file's code
+        align 256
 Stash                           ;the attributes in the file's order (stash), 6912 at most; exact: the frames' rows
 Frame0
         ds 3072

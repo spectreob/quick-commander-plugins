@@ -2,8 +2,9 @@
 ;
 ; The position bar's geometry. Line21 and PixelLine are supplied by the view.
 
-PositionCell    equ 24
-PositionWidth   equ 8
+PositionCell    equ plugin.InfoCell
+PositionWidth   equ plugin.InfoCells
+PositionSteps   equ PositionWidth*8-8 ;the mark's places past the first one: the mark and the gap take 8 pixels
 PositionBar     equ Line21+PixelLine+PositionCell
 
 ; PositionBorder fills the line with A, leaving out the first two pixels by the scroll box.

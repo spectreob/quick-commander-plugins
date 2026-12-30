@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; The text editor for the 80-column ATM and Baseconf screen (ted/ted.asm, its screen ted/screen-atm.asm).
+; The text editor for the 80-column ATM and BaseConf screen (ted/ted.asm, its screen ted/screen-atm.asm).
         define ATM_EDIT 1
         define WIDE_EDIT 1
         include "../ted/ted.asm"

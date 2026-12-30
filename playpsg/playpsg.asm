@@ -23,7 +23,7 @@ AyData          equ #BFFD
         endmodule
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,0,0,0
+        pluginHeader Size,plugin.KindPlay,0,0,0,0
         module psg
 Start
         assert Start == plugin.Entry
@@ -38,7 +38,7 @@ Start
         jr nz,signature
         ld a,l
         cp ShortHeader+1
-        jr c,notMine
+        jr c,fileCut
 signature
         ld hl,(File)
         ld de,"P"+256*"S"
@@ -59,8 +59,8 @@ signature
 headerEnd
         or a
         sbc hl,de
-        jr c,notMine
-        jr z,notMine
+        jr c,fileCut
+        jr z,fileCut
         ld hl,File
         add hl,de
         ld a,(hl)
@@ -89,6 +89,14 @@ headerValid
 notMine
         ld a,plugin.ReasonNotMine
         jp plugin.Exit
+fileCut                         ;the format's own file cut, or too short for any
+        ld hl,incompleteText
+        ld a,plugin.ValError
+        call plugin.Put
+        ld a,plugin.ReasonError
+        jp plugin.Exit
+incompleteText
+        db "Incomplete file.",0
 
 ; ShowFormat prints the file's name and makes the position bar follow the offset in the log.
 ShowFormat
@@ -106,6 +114,7 @@ ShowFormat
 formatText
         db "PSG   : "
 
+        define CHECK_SOURCE_AFTER_PAUSE
         include "../common/view.asm"
         include "../common/analyzer.asm"
         include "../common/output.asm"

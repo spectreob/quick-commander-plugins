@@ -4,19 +4,19 @@
 ; most), the arrows move the cursor, a key types its character in place, Enter starts a new line with the file's own
 ; line end (CR, LF or CR LF: its first one's; CR in a file of none), Delete takes the character before the cursor (a
 ; line end as one), Caps Lock (Caps Shift+2) the capitals; True video and Inv video (Caps Shift+3, 4) a page up and
-; down, Symbol Shift+Q and E the text's start and end, as the text viewer's. Extend (both shifts), then: S saves as
-; another name, offering the edited file's name; D deletes the cursor's line; F finds a text, G goes to a line (QC's
-; field asks for them); C switches the coding shown and typed, DOS (cp866) or UTF-8 (told at the start as the text
-; viewer tells it; the bytes kept), R Cyrillic (ЙЦУКЕН) or Latin; H opens help. Graph saves under the open
-; file's name. In UTF-8 the cursor, Delete and the columns go by characters, shown by the viewer's table.
-; Edit or Break goes back to QC, asking to save changed text. Saving needs two working pages.
-; The text's lines are on the screen's rows (a line past the columns moved sideways
+; down, Symbol Shift+Q and E the text's start and end, as the text viewer's; Symbol Shift+Y, U, F, G, S, D and A type
+; the signs drawn on these keys, [ ] { } | \ ~. Extend (both shifts), then: S saves as another name, offering the
+; edited file's name; D deletes the cursor's line; F finds a text, G goes to a line (a field in the keys' line asks for
+; them); C switches the coding shown and typed, DOS (cp866) or UTF-8 (told at the start as the text viewer tells it;
+; the bytes kept), R Cyrillic (ЙЦУКЕН) or Latin; H opens help. Graph saves under the open file's name. In
+; UTF-8 the cursor, Delete and the columns go by characters, shown by the viewer's table. Edit or Break goes back to
+; QC, asking to save changed text. The text's lines are on the screen's rows (a line past the columns moved sideways
 ; with the cursor), below them a line with the file's name, the cursor's line and column, and a line with the keys.
 ; Its key in the panels is E (MENU.INI: Ted|E*; F4 on a PC keyboard), on any file; on a folder or ".." a new text, a
 ; nameless file of no bytes (its status line "New file", its name asked at saving); Enter stays the viewers'.
 ;
 ; One source, a screen each: the Spectrum's (screen-zx.asm: QC's font, 22 rows of 51 characters; Ted), the ATM Turbo
-; 2+ and Baseconf text screen (screen-atm.asm, 80x25; TedATM, tedatm/tedatm.asm), GMX's 640x200 (screen-gmx.asm;
+; 2+ and BaseConf text screen (screen-atm.asm, 80x25; TedATM, tedatm/tedatm.asm), GMX's 640x200 (screen-gmx.asm;
 ; TedGMX, tedgmx/tedgmx.asm) and TS-Conf's text mode (screen-ts.asm; TedTS, tedts/tedts.asm), as the text viewer's
 ; QView, QViewATM, QViewGMX, QViewTS.
 ;
@@ -58,21 +58,20 @@ StackRoom       equ 96          ;our calls, QC's fast and slow functions, the RO
 
         org plugin.At
         ifdef ATM_EDIT
-        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,plugin.MachineAtmVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,plugin.MachineAtmVideo|plugin.MachineDirectPaging,0,plugin.PagesAtm
         else
         ifdef GMX_EDIT
-        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,plugin.MachineGmxVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers|plugin.FlagTurbo,plugin.MachineGmxVideo|plugin.MachineDirectPaging,0,0
         else
         ifdef TS_EDIT
-        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,plugin.MachineTsVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,plugin.MachineTsVideo|plugin.MachineDirectPaging,0,0
         else
-        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindEdit,plugin.FlagCovers,0,0,0
         endif
         endif
         endif
 Start
         assert Start == plugin.Entry
-        ld (block),ix
         ld a,(ix+plugin.BlockLength+2)
         or a
         jp nz,tooLong
@@ -94,6 +93,11 @@ Start
         ld hl,#8000
 sourceStartSet
         ld (sourceStart),hl
+        push ix
+        pop hl
+        ld de,sourceName
+        ld bc,11
+        ldir
         ld a,(ix+0)             ;a nameless file (E on a folder: a new one)
         cp " "
         jr z,nameNew
@@ -114,11 +118,20 @@ nameShort
         ld (nameLength),a
         call screenPrepare
         jr c,notMine            ;this screen not on this machine
+        ifndef WIDE_EDIT
+        ld a,plugin.ValPointer
+        call plugin.Get
+        jr c,mouseStart
+        ld (MousePlace),hl
+mouseStart
+        call MouseInit
+        endif
         call showScreen
         call drawAll
         call statusShow
         call cursorFlip
 edit
+        call savefile.WaitPageIn
         ei
         xor a                   ;no key down: the ROM's key slots freed, a quick press again a new key (QC's REPDEL
         in a,(#FE)              ;16 and REPPER 1 repeat a slot never freed each frame)
@@ -130,9 +143,13 @@ edit
         ld (KState+4),a
 editWait                        ;the editor's wait for a key (its frame)
         halt
+        ifndef WIDE_EDIT
+        call MousePoll           ;keep the pointer's position for the save question
+        endif
         ld a,plugin.FnKey
         call plugin.Call
         jr z,edit
+        call savefile.WaitPageOut
         push af
         call cursorFlip         ;off: the drawing below may print over its cell
         ld a,(told)
@@ -192,7 +209,7 @@ keyDo
         call nz,russianOf
         jr c,typeRussian
         cp #80
-        ret nc                  ;a keyword's token, a click
+        jr nc,signOf
         cp "a"
         jp c,type
         cp "z"+1
@@ -216,6 +233,20 @@ capsSwitch                      ;(the plugin's own: QC's system variables not wr
         xor 1
         ld (hl),a
         ret
+signOf                          ;a letter's token with Symbol Shift: the sign drawn on its key; another one, a click: none
+        ld hl,signTokens
+        ld bc,signTokensSize
+        cpir
+        ret nz
+        ld c,signTokensSize-1
+        add hl,bc
+        ld a,(hl)
+        jp type
+signTokens                      ;Symbol Shift+Y, U, F, G, S, D, A
+        db #C6,#C5,#CC,#CB,#C3,#CD,#E2
+signTokensSize  equ $-signTokens
+        db "[]{}|",#5C,"~"
+        assert $-signTokens == 2*signTokensSize
 
 ; The moves: the cursor a character on or back (a line end as one), a line up or down at the column wanted (want: the
 ; column of the last move sideways or edit).
@@ -456,6 +487,17 @@ lineCounted
         pop hl
         ret
 
+; deleteTop: Delete joined the top row's line to the one before it, the view's top line now.
+deleteTop
+        ld hl,(topLine)
+        dec hl
+        ld (topLine),hl
+        ld hl,(cursor)
+        call lineStart
+        ld (top),hl
+        xor a
+        jr drawFromSet
+
 ; The edits: type A (cp866; in UTF-8 a Cyrillic letter its two bytes), Enter's line end, Delete's character before
 ; the cursor.
 type
@@ -525,7 +567,7 @@ deleteSet                       ;HL the first byte taken, BC their count (1, 2)
         ld a,(cursorRow)
         jr nz,drawRowSet        ;within the line: its row alone
         or a
-        jr z,drawFromSet        ;(the top row: the view goes up, all drawn)
+        jp z,deleteTop
         dec a                   ;a line end taken: the lines from the one before on
 drawFromSet
         ld (drawFrom),a
@@ -580,6 +622,8 @@ insertRoom
         or a
         ret
 changed
+        ld hl,0
+        ld (found),hl
         ld a,1
         ld (modified),a
         ret
@@ -657,9 +701,14 @@ findLast                        ;cancelled or empty: the last text again
         call findTrim
         ret z
 findTrimmed
-        ld a,b
-        ld (findLength),a
-        ld a,(findText)         ;its first character, a letter in capitals (the bytes' bit 5 off for it)
+        call findCompile
+        call findSame
+        jr z,findKeySet
+        ld hl,0
+        ld (found),hl
+findKeySet
+        ld hl,(findPattern)
+        ld a,(hl)         ;its first character, a letter in capitals (the bytes' bit 5 off for it)
         call nameCapital
         ld (findKey),a
         ld c,#FF
@@ -677,7 +726,7 @@ findMaskSet
         sbc hl,de
         add hl,de
         jr nz,findFrom
-        inc hl
+        call charPast
 findFrom
         ex de,hl                ;BC the places it may start at
         ld hl,(textEnd)
@@ -708,7 +757,7 @@ findNone
 findTry
         push bc
         push hl
-        ld de,findText
+        ld de,(findPattern)
         ld a,(findLength)
         ld b,a
 findByte
@@ -733,7 +782,25 @@ findMiss
         pop bc
         jr findOn
 
-; goLine asks QC for a line's number and puts the cursor at the line's start: 0 the first line, a number past the
+; A different query includes the cursor again. Compare the two padded fields in either Latin case.
+findSame
+        ld hl,findText
+        ld de,FindLast
+        ld b,findMost
+findSameByte
+        ld a,(de)
+        call nameCapital
+        ld c,a
+        ld a,(hl)
+        call nameCapital
+        cp c
+        ret nz
+        inc hl
+        inc de
+        djnz findSameByte
+        ret
+
+; goLine asks for a line's number and puts the cursor at the line's start: 0 the first line, a number past the
 ; text's lines its last one.
 goLine
         ld hl,goText            ;the field emptied: left empty, the cursor kept
@@ -794,6 +861,42 @@ goLast
         call lineStart
         jr cursorMiddle
 
+; The field holds cp866. In UTF-8 compile its Cyrillic letters into the text's encoding.
+findCompile
+        ld a,b
+        ld (findLength),a
+        ld hl,findText
+        ld (findPattern),hl
+        ld a,(coding)
+        or a
+        ret z
+        ld de,FindEncoded
+        ld (findPattern),de
+        ld c,0
+findCompileByte
+        ld a,(hl)
+        inc hl
+        cp #80
+        jr c,findCopyByte
+        push hl
+        ex de,hl
+        call utf8Of
+        inc hl
+        inc hl
+        ex de,hl
+        pop hl
+        inc c
+        jr findCompileNext
+findCopyByte
+        ld (de),a
+        inc de
+findCompileNext
+        inc c
+        djnz findCompileByte
+        ld a,c
+        ld (findLength),a
+        ret
+
 ; findTrim: Z the field (findText) empty; else NZ, B its length, its spaces at the end not counted.
 findTrim
         ld hl,findText+findMost
@@ -813,43 +916,129 @@ fieldClear
         djnz fieldClear
         ret
 
-; ask edits QC's field at HL (C bytes of the question, B of the text) on QC's own screen. Out: CF cancelled.
+; ask edits the field at HL (C bytes of the question, B of the text) in the keys' row. Out: CF cancelled.
 ask
-        push bc
-        push hl
-        call giveQuestion
-        pop hl
-        pop bc
         ld e,#FF
         call savefile.EditField
         push af
-        call questionEnd
+        call keysShow
         pop af
         ret
 
-; questionEnd: past QC's question QC's key click back (ZX: giveQuestion took it), page 0 at #C000 again (a slow call
-; may leave another), the screen and the text drawn again.
-questionEnd
-        ifndef WIDE_EDIT
-        ld hl,clickBack
+; QuestionShow (the field's, common/save-file.asm) shows the question and its text in the keys' row, A in the place of
+; the character at the field's column. Spoils AF, BC, DE, HL.
+QuestionShow
+        push af
+        ld hl,lineText
+        ld b,Columns
+        call fieldClear
+        ld a,(QuestionSize)
+        ld hl,savefile.FieldWidth
+        add a,(hl)
+        ld b,a
+        ld hl,(QuestionAt)
+        ld de,lineText
+questionChar
+        ld a,(hl)
+        ifdef WIDE_EDIT
+        cp #F3                  ;QC's font's narrow dot between a name and its type
+        jr nz,questionCharPut
+        ld a,"."
+questionCharPut
+        endif
+        ld (de),a
+        inc hl
+        inc de
+        djnz questionChar
+        ld a,(savefile.FieldColumn)
+        ld hl,QuestionSize
+        add a,(hl)
+        ld e,a
+        ld d,0
+        ld hl,lineText
+        push hl
+        add hl,de
+        ex de,hl
+        pop hl
+        pop af
+        ld (de),a
+        ld d,KeysLine
+        jp rowPrint
+QuestionAt                      ;the question, its text past it
+        dw 0
+QuestionSize
+        db 0
+
+; SavingShow tells of the writing in the keys' line. QC's calls for it take the Spectrum's screen from the 80x25 ones,
+; which gets the editor's look first.
+SavingShow
+        ld a,(saving)
+        or a
+        ret nz
+        ld hl,savingText
+        call message
+        ld (saving),a           ;(1)
+        ifdef WIDE_EDIT
+        ld a,zxBar
+        call zxLook
+        ld hl,lineText
+        ld de,StatusLine*256
+        ld b,51
+        ld a,plugin.FnPrint
+        call plugin.Call
+        call screenCover
+        endif
+saveScreenOff
+        ret
+
+; savingEnd: past SavingShow page 0 at #C000 (a slow call may leave another) and the editor's screen and border (QC's
+; key click blackens it). Keeps HL.
+savingEnd
+        push hl
+        ld hl,saving
         ld a,(hl)
         ld (hl),0
-        ld l,a
-        ld h,0
         or a
-        ld a,plugin.ValControls
-        call nz,plugin.Put
-        endif
+        jr z,savingKept
         ld hl,0
         ld a,plugin.FnPage
         call plugin.Call
-        call showScreen         ;QC's question over the screen: all drawn again
-        jp drawAllAsk
+        ifdef WIDE_EDIT
+        call screenOn
+        ld a,zxPlain            ;the text of the writing not to be seen at the editor's end
+        call zxLook
+        else
+        call screenColours
+        endif
+        ld a,1
+        out (#FE),a
+        ifndef GMX_EDIT         ;(its planes are kept)
+        call drawAllAsk
+        endif
+savingKept
+        pop hl
+        ret
+        ifdef WIDE_EDIT
+zxPlain         equ 9           ;blue on blue
+zxBar           equ #30         ;black on yellow
+; zxLook: the Spectrum's screen blue, its line 23 in the colours A.
+zxLook
+        ld hl,#5800
+        ld de,#5801
+        ld bc,23*32
+        ld (hl),zxPlain
+        ldir
+        ld (hl),a
+        ld c,32-1
+        ldir
+        ret
+        endif
 
 ; viewKeep keeps the cursor on the screen: its line among the rows (top, topLine), its column among the columns
 ; (shift); a change of either draws all again. Then the rows asked for (drawFrom, drawRow), the cursor's row and
 ; place (cursorRow, cursorColumn) and the status line.
 viewKeep
+        call joinedCursor
         ld hl,(cursor)
         call lineStart
         ex de,hl                ;DE its line's start
@@ -867,7 +1056,7 @@ viewCount
         or a
         sbc hl,de
         pop hl
-        jr z,viewCounted
+        jr nc,viewCounted
         call lineEnd
         call endPast
         inc bc
@@ -1459,6 +1648,7 @@ commandIdle
         ld (KState),a
         ld (KState+4),a
 commandHalt
+        call savefile.WaitPageIn
         ei
 commandWait
         halt
@@ -1470,6 +1660,7 @@ commandWait
         or a
         jr nz,commandIdle       ;the key held since: its repeat
         ld a,e
+        call savefile.WaitPageOut
         ret
 
 ; letterHeld: the key down on the keyboard's rows, the shifts, Enter and Space not counted. Out: A its character (a
@@ -1516,21 +1707,31 @@ helpText
         db "CS+3, CS+4: a page up, dow","n"+#80
         db "SS+Q, SS+E: the text's start, en","d"+#80
         db "Caps Shift+2: Caps Loc","k"+#80
+        db "SS+Y, U, F, G, S, D, A: [ ] { } | ",#5C," ","~"+#80
         db "Edit or Break: exi","t"+#80
         db 0
 blankText db " "+#80
 helpBack db "Any key: bac","k"+#80
 
-; save writes the text through QC's drafter in the active panel's place,
-; then the screen drawn again and line 23 telling what came of it. Out: modified 0 if saved.
+; save writes the text and tells what came of it in the keys' line.
 save
-        ld hl,(block)
-        ld a,(hl)
+        call write
+saveTold
+        call savingEnd
+        jp message
+saveAs
+        call writeAs
+        jr saveTold
+
+; write writes the text through QC's drafter in the active panel's place, writeAs under a name asked for. Out: HL the
+; message, modified 0 if saved.
+write
+        ld a,(sourceName)
         cp " "
-        jr z,saveAs
+        jr z,writeAs
         ld a,plugin.CreateHere|plugin.CreateReplace
         jr saveMode
-saveAs
+writeAs
         ld a,plugin.CreateHere
 saveMode
         ld (record),a
@@ -1540,28 +1741,19 @@ saveMode
         ld a,l
         cp 2
         jr nc,savePages
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        jr c,saveNoPages
-        bit 3,l                 ;direct paging identifies QC's two-page writer
-        assert plugin.MachineDirectPaging == 1<<3
-        jr nz,saveNoPages
-        ld hl,savePanels
-        ld a,plugin.ValPanels
-        call plugin.Get
-        jr c,saveNoPages
-        ld a,(savePanels+plugin.PanelsCan)
-        and plugin.PanelCanWrite
-        jr nz,savePages
+        ld a,(record)
+        and plugin.CreateReplace
+        call nz,SavingShow      ;(the name to be asked for: past it)
+        call placeGet
+        jr nc,savePages
+        cp plugin.ErrNotAllowed
         ld hl,readOnlyText      ;the place takes no writing (a drive's on 48K), not memory
-        jp message
+        ret z
 saveNoPages
         ld hl,noPagesText
-        jp message
+        ret
 savePages
-        call giveQuestion       ;QC's question on its own screen (ZX: over the text's)
-saveScreenOff
-        ld hl,(block)           ;the file's name and extension for QC's question
+        ld hl,sourceName        ;the file's name and extension for the question
         ld de,record+1
         ld bc,11
         ldir
@@ -1594,27 +1786,49 @@ saveClose
         ld a,plugin.FnClose
         call plugin.Call
         jr c,saveFailed
+        call ownName
+        jr z,saveDone
+        ld hl,record+1          ;another: the file edited from now on
+        ld de,sourceName
+        ld bc,11+2
+        ldir
+        ld ix,sourceName
+        call ShortName
+        ld a,b
+        ld (nameLength),a
+        assert nameMost >= 12
+saveDone
         xor a
         ld (modified),a
         ld hl,savedText
-        jr saveTold
+        ret
+; ownName: Z if the record is the file's own name (sourceForWrite's flags). Spoils A.
+ownName
+        ld a,(record)
+        and plugin.CreateReplace|plugin.CreateSized
+        cp plugin.CreateReplace|plugin.CreateSized
+        ret
 saveFailed
+        cp plugin.ErrParameter
+        jr nz,saveReason
+        call ownName
+        ld a,plugin.ErrNotAllowed
+        jr z,saveReason         ;the file's own name, short for a long one, does not name it
+        ld a,plugin.ErrCancelled
+saveReason
         cp plugin.ErrDraft
-        jr z,saveTold
+        ret z
         cp plugin.ErrCancelled
         ld hl,cancelledText
-        jr z,saveTold
+        ret z
         cp plugin.ErrFull
         ld hl,diskFullText
-        jr z,saveTold
-        cp plugin.ErrNotAllowed ;FnCreate's or savefile.Target's: the place takes no writing
+        ret z
+        cp plugin.ErrNotAllowed ;FnCreate's or placeGet's: the place takes no writing
         ld hl,readOnlyText
-        jr z,saveTold
+        ret z
         ld hl,failedText
-saveTold
-        push hl
-        call questionEnd
-        pop hl
+        ret
 ; message prints the text at HL (bit 7 its last character's) on line 23 till the next key (keysShow then).
 message
         ld d,KeysLine
@@ -1655,6 +1869,8 @@ newText
 newTextSize     equ $-newText
 noPagesText
         db "Not saved: too little memory","."+#80
+savingText
+        db "Saving..","."+#80
 savedText
         db "Saved","."+#80
 cancelledText
@@ -1674,63 +1890,84 @@ leave
         jr z,leaveNow
         ld hl,askText
         call message
+        call savefile.WaitRelease
+        ld a,plugin.FnKey       ;a queued key may have taken priority over the mouse button
+        call plugin.Call
+        ifndef WIDE_EDIT
+        push ix
+        endif
 leaveWait
+        call savefile.WaitPageIn
         ei
+        ifndef WIDE_EDIT
+        call MousePointer
+        endif
 askWait                         ;the question's wait for its answer
         halt
+        ifndef WIDE_EDIT
+        call MousePointer       ;restore the question before taking an answer
+        call MousePoll
+        endif
         ld a,plugin.FnKey
         call plugin.Call
         jr z,leaveWait
+        call savefile.WaitPageOut
+        ifndef WIDE_EDIT
+        pop ix
+        cp plugin.KeyMouse|plugin.MouseLeft
+        call z,leaveClick
+        endif
         or #20
         cp "n"
         jr z,leaveNow
         cp "y"
         jp nz,keysShow
-        call save
+        call write
         ld a,(modified)
         or a
-        ret nz
+        jp nz,saveTold
 leaveNow
-        call giveScreen
+        call screenOff
+        xor a
+        out (#FE),a
 leaveScreenOff
         ld a,plugin.ReasonEnd
         jp plugin.Exit
 askText
-        db "Save the changes? Y/","N"+#80
+        db "Save the changes? "
+askYes
+        db "Y/"
+askNo
+        db "N"+#80
 
-; The border follows the text's blue paper, or QC's black when it takes the screen: QC's question its screen's
-; (QuestionBorder: ZX's blue, the question over the text; ATM's, GMX's, TS's black, QC's screen), the end QC's. QC's
-; key click writes the border black: on ZX off while QC's question is over the text (questionEnd puts it back).
+        ifndef WIDE_EDIT
+; Translate a left click on an answer into its key. A click elsewhere resumes editing.
+leaveClick
+        ld hl,(MousePlace)
+        ld a,h
+        cp KeysLine*8
+        jr c,leaveMiss
+        ld a,l
+        sub (askYes-askText)*CharWidth
+        cp CharWidth
+        ld a,"y"
+        ret c
+        ld a,l
+        sub (askNo-askText)*CharWidth
+        cp CharWidth
+        ld a,"n"
+        ret c
+leaveMiss
+        xor a
+        ret
+        endif
+
+; The border follows the text's blue paper, at the end QC's black.
 showScreen
         call screenOn
         ld a,1
         out (#FE),a
         jp keysShow
-giveQuestion
-        ifndef WIDE_EDIT
-        ld a,plugin.ValControls
-        call plugin.Get
-        ld a,l
-        jr c,questionBorder     ;(a host without it: as it is)
-        and plugin.ControlClick
-        jr z,questionBorder
-        ld (clickBack),a
-        xor l
-        ld l,a                  ;(H 0)
-        ld a,plugin.ValControls
-        call plugin.Put
-questionBorder
-        endif
-        ld a,QuestionBorder
-        jr giveBorder
-giveScreen
-        xor a
-giveBorder
-        push af
-        call screenOff
-        pop af
-        out (#FE),a
-        ret
 
 ; The text's places. atStart: Z if HL is the text's start; before: CF if HL is before its end (a byte there);
 ; isEnd: Z if A is a line end's byte (CR, LF). Keep all but F.
@@ -1753,6 +1990,63 @@ isEnd
         cp CR
         ret z
         cp LF
+        ret
+
+; An edit can join a CR and LF or UTF-8 bytes that were separate. If the cursor now falls inside that character,
+; move it past the character. A top line now starting on the LF of a CR LF starts after it.
+joinedCursor
+        ld hl,(top)
+        call lfInPair
+        jr nz,joinedCursorAt
+        inc hl
+        ld (top),hl
+        call drawAllAsk
+joinedCursorAt
+        ld hl,(cursor)
+        call lfInPair
+        jr z,joinedLF
+        call before
+        ret nc
+        ld a,(hl)
+        and #C0
+        cp #80
+        ret nz
+        ld a,(coding)
+        or a
+        ret z
+        push hl
+        inc hl
+        call charBefore
+        pop de
+        or a
+        sbc hl,de
+        add hl,de
+        ret nc
+        call charPast
+        jr joinedMove
+joinedLF
+        inc hl
+joinedMove
+        ld (cursor),hl
+        call wantSet
+        jp drawAllAsk
+
+; Z if HL points at the LF of a CR LF pair. Keeps HL.
+lfInPair
+        call before
+        jr nc,lfOutside
+        ld a,(hl)
+        cp LF
+        ret nz
+        call atStart
+        jr z,lfOutside
+        dec hl
+        ld a,(hl)
+        inc hl
+        cp CR
+        ret
+lfOutside
+        or 1
         ret
 
 ; lineStart: HL its line's start (past the line end before it, or the text's start). Spoils AF.
@@ -2179,12 +2473,11 @@ endingCr
         include "screen-ts.asm"
         else
         include "screen-zx.asm"
+        include "../common/view-mouse.asm"
         endif
         endif
         endif
 
-block                           ;the file's block (IX at the entry)
-        dw 0
 textEnd                         ;past the text's last byte
         dw 0
 cursor                          ;the cursor's place in the text
@@ -2227,10 +2520,8 @@ coding                          ;the text's coding: 0 DOS (cp866), 1 UTF-8
         db 0
 russian                         ;the letters typed: 0 Latin, 1 Cyrillic
         db 0
-        ifndef WIDE_EDIT
-clickBack                       ;QC's key click to put back past its question (ControlClick), 0 none
+saving                          ;1: SavingShow's screen, to be put back by savingEnd
         db 0
-        endif
 record
         db 0
         ds 11
@@ -2238,7 +2529,7 @@ record
 ; A is the destination panel kind. Preserve the source's name and address when the name field still selects it.
 SaveName
         ld c,a
-        ld hl,(block)
+        ld hl,sourceName
         ld de,record+1
         ld b,11
 nameByte
@@ -2261,7 +2552,7 @@ nameCompared
         inc hl
         inc de
         djnz nameByte
-        ld hl,(block)
+        ld hl,sourceName
         ld de,record+1
         ld bc,11
         ldir
@@ -2271,6 +2562,22 @@ sourceForWrite
         ld hl,(sourceStart)
         jr saveAddressSet
 newAddress
+        ld a,c
+        cp plugin.PanelFolder
+        jr nz,newOnDrive
+        call savefile.FatName   ;a new file of a folder: its 8.3 spelling, as the converters'
+        jr newStart
+newOnDrive
+        ld hl,record            ;QC's cursor goes to the new file
+        set 2,(hl)
+        assert plugin.CreateSized == 1<<2
+        ld hl,(record+10)       ;a drive's keeps the extension's last two characters as the start address, if any
+        ld a,h
+        or l
+        jp m,newStart
+        cp " "
+        jr nz,saveAddressSet
+newStart
         ld hl,#8000
 saveAddressSet
         ld (record+12),hl
@@ -2282,12 +2589,43 @@ nameCapital
         ret nc
         and #DF
         ret
-; Open the named file with the final byte length in BC.
+; placeGet: the active panel's place in savefile.Panels, its kind in A. CF: ErrNotAllowed if it takes no writing.
+placeGet
+        ld hl,savefile.Panels
+        ld a,plugin.ValPanels
+        call plugin.Get
+        ret c
+        ld a,(savefile.Panels+plugin.PanelsCan)
+        and plugin.PanelCanWrite
+        ld a,(savefile.Panels+plugin.PanelsMedium)
+        ret nz
+        ld a,plugin.ErrNotAllowed
+        scf
+        ret
+; Open the named file with the final byte length in BC, CreateNamed under a name just typed. The editor's screen is back
+; for the question of a taken name.
+CreateNamed
+        call SavingShow
+        call placeGet
+        ret c
+        call SaveName
 CreateFile
+        call SavingShow
         call textSize
         ld hl,record
         ld a,plugin.FnCreate
-        jp plugin.Call
+        call plugin.Call
+        ret nc
+        cp plugin.ErrExists
+        scf
+        ret nz
+        call savingEnd
+        ifdef WIDE_EDIT
+        call viewKeep
+        endif
+        ld a,plugin.ErrExists
+        scf
+        ret
 textSize
         ld hl,(textEnd)
         ld de,Text
@@ -2298,13 +2636,15 @@ textSize
         ld a,b
         or c
         ret
-sourceStart dw 0
+sourceName ds 11                ;the edited file's name and extension (a space first: none yet)
+sourceStart dw 0                ;its start address, past them as in the record
 savePrompt db "Save file: ",0
 findMost        equ 40
 findPrompt db "Find: "
 findPromptSize  equ $-findPrompt
 findText ds findMost," "
 findLength db 0
+findPattern dw findText
 commandHeld db 0
 found dw 0
 goMost          equ 5
@@ -2312,7 +2652,6 @@ goPrompt db "Go to line: "
 goPromptSize    equ $-goPrompt
 goText ds goMost," "
 notFoundText db "Not found","."+#80
-savePanels ds plugin.PanelsSize
 lineText
         ds Columns
 
@@ -2328,7 +2667,8 @@ FindLast        equ AtmParked+atmParkedSize ;the last text found (findMost bytes
         else
 FindLast        equ NameText+256
         endif
-ImageEnd        equ FindLast+findMost
+FindEncoded     equ FindLast+findMost
+ImageEnd        equ FindEncoded+2*findMost
         endmodule
 Size            equ ed.ImageEnd+ed.StackRoom-plugin.At
         assert Size <= plugin.SizeMost

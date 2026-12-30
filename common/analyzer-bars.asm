@@ -1,12 +1,12 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; The music view's 31 bars on lines 19 and 20. The caller supplies Bars at a page boundary.
+; The music view's bars on lines 19 and 20. The caller supplies Bars at a page boundary.
 PeakHold equ 15                 ;frames a peak stays
 
 DrawBars
-        ld hl,Bars              ;32 bars, 4 bytes each: height, peak, peak time; BarsShown of them drawn
+        ld hl,Bars              ;the bars, 4 bytes each: height, peak, peak time
         ld de,Line20+7*PixelLine+AnalyzerCell ;the bars' bottom
-        ld c,%00110000          ;the first from x 194: a gap from the scroll box, as the panel's bands
+        ld c,%00110000          ;the first from the third pixel: a gap from the scroll box, as the panel's text
 drawBar
         ld a,(hl)
         or a
@@ -118,5 +118,5 @@ barRows
         djnz barRows
         ret
 
-AnalyzerCell    equ PositionCell ;the analyzer's and the position bar's first cell, the right panel's
-BarsShown       equ 31          ;the bars drawn, 2 pixels each from x 194
+AnalyzerCell    equ PositionCell ;the analyzer's and the position bar's first cell, the info panel's
+BarsShown       equ (PositionWidth*8-2)/2 ;the bars, 2 pixels each from the panel's third pixel

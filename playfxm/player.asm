@@ -152,8 +152,11 @@ output
 
 ; channelPlay plays the channel's (IX) quark: its row when its quarks run out; else its sample's quark (the next
 ; volume when its quarks run out) and its ornament's; then its tone to the image (toneAt), the noise to R6. Out: A
-; the volume (0 while the tone is).
+; the volume (0 while the tone is). A damaged module's jumps can lead round with no note: past 256 commands and jumps
+; the quark goes on without them (jumpCounted).
 channelPlay
+        ld hl,jumps
+        ld (hl),0
         dec (ix+chSkip)
         jp z,rowRead
 sampleStep
@@ -165,6 +168,8 @@ sampleNext
         ld a,(hl)
         cp #80
         jr nz,sampleRow
+        call jumpCounted
+        jr z,sampleRow
         inc hl
         call wordAt
         ex de,hl
@@ -200,6 +205,8 @@ ornamentNext
         ld (ix+chOrnamentPlace+1),h
         cp #80
         jr nz,ornamentNotes
+        call jumpCounted
+        jr z,channelOut
         call wordAt
         ex de,hl
         jr ornamentNext
@@ -309,6 +316,9 @@ sampleStart
 
 ; rowCommand runs the command A (#80-#8E; past them nothing) at HL (its operands'), then reads the row on.
 rowCommand
+        call jumpCounted
+        ld de,0
+        jp z,rowRest
         and #7F
         cp commandsCount
         jp nc,rowNext
@@ -434,11 +444,22 @@ displacement equ $+1
         ex de,hl
         pop hl
         ret
-; stackPush pushes DE on the channel's (IX) stack. Spoils AF.
+; jumpCounted: Z when the channel's quark has had 256 commands and jumps. Keeps A.
+jumpCounted
+        push hl
+        ld hl,jumps
+        dec (hl)
+        pop hl
+        ret
+; stackPush pushes DE on the channel's (IX) stack; a damaged module's calls with no return stop at the stacks' start,
+; its returns with no call at their end. Spoils AF.
 stackPush
         push hl
         ld l,(ix+chStack)
         ld h,(ix+chStack+1)
+        ld a,l
+        cp low stacks
+        jr z,stackKept
         dec hl
         ld (hl),d
         dec hl
@@ -449,6 +470,9 @@ stackPop
         push hl
         ld l,(ix+chStack)
         ld h,(ix+chStack+1)
+        ld a,l
+        cp low (stacks+3*stackSize)
+        jr z,stackKept
         ld e,(hl)
         inc hl
         ld d,(hl)
@@ -456,6 +480,7 @@ stackPop
 stackSet
         ld (ix+chStack),l
         ld (ix+chStack+1),h
+stackKept
         pop hl
         ret
 ; periodOf: DE note A's period (its index A-1 in a byte, as the original, past the periods the last). Spoils AF.
@@ -518,6 +543,9 @@ stateC
         ds channelSize
 stacks
         ds 3*stackSize
+        assert 3*stackSize < 256 && (stackSize & 1) == 0 ;the stacks' ends told by the low byte
+jumps
+        db 0
 image
         ds 14
 stateSize       equ $-state

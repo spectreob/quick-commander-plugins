@@ -27,12 +27,20 @@ Signs
         group #00,9
         sign #00A0,#FF
         sign #00A4,#FD
+        ifdef QREADER_SIGNS
+        sign #00AB,#DD
+        else
         sign #00AB,'"'
+        endif
         sign #00AD,0
         sign #00B0,#F8
         sign #00B2,#FD
         sign #00B7,#FA
+        ifdef QREADER_SIGNS
+        sign #00BB,#DC
+        else
         sign #00BB,'"'
+        endif
         sign #00F7,#F6
         group #03,1
         sign #0301,0
@@ -49,9 +57,17 @@ Signs
         sign #045E,#E3
         sign #0490,#83
         sign #0491,#A3
-        group #20,9
+        group #20,10
+        ifdef QREADER_SIGNS
+        sign #2013,#DE
+        else
         sign #2013,"-"
+        endif
+        ifdef QREADER_SIGNS
+        sign #2014,#DF
+        else
         sign #2014,"-"
+        endif
         sign #2018,"'"
         sign #2019,"'"
         sign #201C,'"'
@@ -59,14 +75,21 @@ Signs
         sign #201E,'"'
         sign #2022,#F9
         sign #2026,1
+        sign #2032,"'"
         group #21,1
         sign #2116,#FC
         group #22,5
         sign #2219,#F9
         sign #221A,#FB
+        ifdef QREADER_SIGNS
+        sign #2248,#DB
+        sign #2264,#DA
+        sign #2265,#D9
+        else
         sign #2248,#F7
         sign #2264,#F3
         sign #2265,#F2
+        endif
         group #23,2
         sign #2320,#F4
         sign #2321,#F5

@@ -2,11 +2,14 @@
 ;
 ; The Spectrum screen's character rows moved a row up or down, their pixels and attributes, for a text scrolled a line:
 ; the text viewer (QView) and the editor (Ted) then draw only the row uncovered. Ldi32 copies 32 bytes (Ldi16 and the
-; others fewer); nextLine and prevLine step DE a pixel line down or up the screen.
+; others fewer); NextLine and prevLine step DE a pixel line down or up the screen.
 Ldi32
         ldi
 Ldi31
-        dup 15
+        ldi
+        ldi
+Ldi29
+        dup 13
         ldi
         edup
 Ldi16
@@ -38,7 +41,8 @@ ldi2
 LdiRet
         ret
 
-nextLine
+        ifndef ZX_LDI_ONLY
+NextLine
         inc d
         ld a,d
         and 7
@@ -87,10 +91,10 @@ zxUpLine
         push hl
         call Ldi32
         pop de
-        call nextLine
+        call NextLine
         ex de,hl
         pop de
-        call nextLine
+        call NextLine
         dec c
         jr nz,zxUpLine
         pop bc
@@ -133,5 +137,6 @@ zxDownLine
         pop bc
         djnz ZxRowsDown
         ret
+        endif
         endif
         endif

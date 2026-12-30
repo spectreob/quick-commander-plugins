@@ -20,7 +20,7 @@ StackRoom       equ 96          ;the view's calls, QC's fast and slow functions,
 PatternsMost    equ 64          ;the search's: 6+6*64+15*2 bytes of pointers before the samples' table, 210 words
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,0,0,0
+        pluginHeader Size,plugin.KindPlay,0,0,0,0
         module fls
 
 ; Start: the module's compiled place (moduleBase) by its shape: the ornaments' table past the header (6 bytes) and the

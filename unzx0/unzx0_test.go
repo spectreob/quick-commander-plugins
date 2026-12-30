@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"math/bits"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -223,7 +225,12 @@ func TestZx0Streams(tt *testing.T) {
 
 // Check a pack and unpack round trip of the optional PrObA_10.m fixture.
 func TestZx0Proba(tt *testing.T) {
-	proba := testkit.New(tt).Read(testkit.Folder("..", "src", "plugins", "testdata", "PrObA_10.m"))
+	dir := os.Getenv("PLUGINS_FIXTURES")
+	if dir == "" {
+		tt.Skip("set PLUGINS_FIXTURES to the directory containing PrObA_10.m")
+	}
+	proba, err := os.ReadFile(filepath.Join(dir, "PrObA_10.m"))
+	require.NoError(tt, err)
 	given(tt, "PROBA_10.z_m", packed(proba), proba, "M", "PrObA_10.m")
 }
 

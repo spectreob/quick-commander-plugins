@@ -43,7 +43,11 @@ lengthShown
         ld hl,(ShownLength)
         ld a,(ShownLength+2)
         inc a
-        jr z,lengthUnknown
+        jr nz,lengthKnownValue
+        ld a,(zxActive)
+        or a
+        jr nz,lengthUnknown
+lengthKnownValue
         dec a
         jp z,printNumber5
         ld c,a
@@ -76,20 +80,8 @@ lengthUnknown
         ld a,"?"
         call printOne
         ret
-div10
-        ld b,24
-        xor a
-div10Bit
-        add hl,hl
-        rl c
-        rla
-        cp 10
-        jr c,div10Next
-        sub 10
-        inc l
-div10Next
-        djnz div10Bit
-        ret
+        include "../common/div10.asm"
+div10           equ Div10
 
 printNumber5
         ld de,10000

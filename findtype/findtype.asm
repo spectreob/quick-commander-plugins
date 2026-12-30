@@ -11,7 +11,7 @@ ScanSize        equ 4096
 StackRoom       equ 96
 
         org plugin.At
-        pluginHeader Size,plugin.KindDetect,0,0,0
+        pluginHeader Size,plugin.KindDetect,0,0,0,0
 Start
         assert Start == plugin.Entry
         call DetectText

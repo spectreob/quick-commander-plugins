@@ -2,22 +2,25 @@
 ;
 ; RunTape, a QC plugin running a TAP or a TZX with no esxDOS (MENU.INI: Symbol Shift+R on the tape's file, @#R-TAP and
 ; @#R-TZX; QC gives Enter on a program of an open tape the same way, the program's header's block in ValEntry). The
-; tape's bytes are laid in the plugin's pages. On TS-Conf a ROM copy catches LOAD (runtape/ts.asm); on the other machines
-; the program runs with the real ROM, its loads served from those pages
+; tape's bytes are laid in the plugin's pages. On TS-Conf and BaseConf a ROM copy catches LOAD (runtape/ts.asm,
+; runtape/base.asm), on ATM2 for some tapes (atmBanks); else the program runs with the real ROM, its loads served from
+; those pages
 ; by a stub (runtape/stub.asm) through QC's page switch (plugin.PageIn, plugin.BankIn): a gate in the streams' table, the
 ; logic in a page of the tape's, the printer buffer lent for a call's time. ValTurbo 1 follows "Preparing" and
 ; QC's last call is ValTurbo 0 once the tape is in the pages; a read error or Break goes back to QC's panels.
 ; The pages by ValGate: K of them from i0, the file read 16K a time into page 0 (K 0: page 0 alone, the file read 1K
-; a time into the plugin's memory); kind 1 with i0 1, K under 8 and a file longer than the K pages hold: page 0 (page
-; 6) first, then the K. The prefix lent by ValTapeTail reads ahead on FAT. A tape longer than the pages: the first
-; whole blocks that fit;
+; a time into the plugin's memory); kind 1 with i0 1, K under 8 and a file longer than the K pages hold: page 0 (a
+; standard bank) first, then the K. The prefix lent by ValTapeTail reads ahead on FAT. A tape longer than the pages:
+; the first whole blocks that fit;
 ; with one tape page (128K, LEO 512K with the RAM disk D), the whole tape or "Too long."; a file cut inside a block:
 ; only the available bytes.
-; The mode by the tape and the gate's kind: a 128K program (LD BC,#7FFD or OUT (#FD),A in its code) runs under BASIC
+; The mode by the tape and the gate's kind: a 128K program (LD BC,#7FFD, OUT (#FD),A or SAVE !" in it) runs under BASIC
 ; 128 when ROM 0 sums as BASIC 128 (four spans: Sinclair 128's, the Pentagon's, the clones' but the Sprinter and the
 ; +2A), else under BASIC 48 (kind 0 alone: kind 1 has no mark for the program's page); kind #FF (no gate to the
 ; plugin's pages) and any 48K program under BASIC 48.
 ; With an esxDOS tape-in, only probe the TAP and start BASIC 128 when it matches. esxDOS serves its LOADs.
+; On a Scorpion or a GMX with ProfROM its ROM takes the file as its tape and serves the LOADs (runtape/prof.asm); a file
+; it can't take runs from the pages.
 ;
 ; Build: just build in the plugins' folder, or sjasmplus runtape/runtape.asm (writes the file RUNTAPE).
         device ZXSPECTRUM128
@@ -29,6 +32,7 @@ StackRoom       equ 96          ;our calls, QC's slow ones' frames, the ROM's in
 CopySize        equ #400        ;a piece of the file copied a time (the input buffer with one page)
 pageBytes       equ #4000
 basicPage       equ #10         ;#7FFD's bit 4: BASIC 48's ROM (ROM 1)
+saveToken       equ #F8         ;BASIC's SAVE
 tzxSignature    equ 10          ;"ZXTape!", #1A, the version
 hdrSize         equ 1+18+18     ;a block's first bytes read: a TZX's ID, its parameters (a turbo block's the most),
                                 ;its data's first 18
@@ -41,13 +45,20 @@ dotsMost        equ 8           ;the pages' dots sure of their room past the nam
 nameMost        equ lineChars-10-dotsMost-1 ;the name's characters shown ("Preparing ", the dots, "∼")
 
         org plugin.At
-        pluginHeader Size,plugin.KindRun,0,plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindRun,0,plugin.MachineDirectPaging,0,0
 Start
         assert Start == plugin.Entry
         ld (blockAt),ix
+        call NeoGsAsk
         ld a,(ix+plugin.BlockEsx)
         cp plugin.InTape
         jp z,esxTape
+        ld de,fileLen           ;the file's length (3 bytes; the fourth 0)
+        ld hl,plugin.BlockLength
+        call blockBytes
+        ld bc,3
+        ldir
+        call profTape
         ld a,plugin.ValMachineCaps
         call get
 capsGot                         ;(L: ValMachineCaps')
@@ -70,11 +81,6 @@ gateGot
         ld a,plugin.ValEntry
         call get
         ld (startBlock),hl
-        ld de,fileLen           ;the file's length (3 bytes; the fourth 0)
-        ld hl,plugin.BlockLength
-        call blockBytes
-        ld bc,3
-        ldir
         call tapeSortBanks
         call pagesGate
         call inputSet
@@ -83,18 +89,17 @@ gateGot
         ld hl,1
         ld a,plugin.ValTurbo
         call plugin.Put         ;normal speed on a machine without a turbo driver
+        call baseBanks
 ; the walk from the tape's start: a TZX's past its signature; the blocks of data before the first one passed
         ld de,tzxText
         ld b,tzxSignature-2
         call fileBegins
-        jr z,tzxKnown
-        call baseBanks
-        jr kindKnown
-tzxKnown
+        jr nz,kindKnown
         ld a,tzxSignature
         ld (pos),a
         ld (tzxKind),a          ;(not 0)
 kindKnown
+        call atmBanks
 passNext
         ld hl,(blocksPassed)
 startBlock equ $+1
@@ -220,6 +225,7 @@ loaded
         call plugin.Put
         jp c,failed
         di
+        call NeoGsSound
         ld a,(romRam)
         or a
         jp z,leave
@@ -230,50 +236,16 @@ loaded
         jp z,atmTape.Prepare
         jp baseTape.Prepare
 
-; The fixed gate on BaseConf and ATM2 occupies bank 1. Four consecutive raw 16K blocks indicate a bank-by-bank loader.
-; Give it all eight standard banks by moving the gate into a ROM copy.
+; The fixed gate on BaseConf and ATM2 occupies bank 1. The ROM's copy leaves the program all eight standard banks.
+; BaseConf makes the copy read-only: every tape runs from it, if there is room. Asked before the tape is read: the input
+; page is the check's too.
 baseBanks
-        ld a,(romRam)
-        or a
+        ld b,2                  ;ZX Evolution
+        call baseHost
         ret nz
-        ld a,(fileLen+2)
-        or a
-        ret z
-        ld a,plugin.ValMachine
-        call get
-        ld a,l
-        sub 2                    ;ZX Evolution or ATM (the windowed profiles)
-        cp 2
-        ret nc
-        ld a,(gate+2)
-        inc a                   ;the native BaseConf gate
-        ret nz
-        ld a,33                 ;look at most this far into the tape's loader
-        ld (baseProbe),a
-baseBlock
-        ld hl,baseProbe
-        dec (hl)
-        jr z,baseRewind
-        call block
-        jr c,baseRewind
-        call posNext
-        ld hl,(dataSize)
-        ld de,#4002
-        or a
-        sbc hl,de
-        ld a,0
-        jr nz,baseRemember
-        ld a,(hdr+2)
-        inc a
-        jr nz,baseNotRaw
-        ld hl,baseFull
-        inc (hl)
-        bit 2,(hl)
-        jr z,baseBlock
-        ld hl,romRam
-        ld a,plugin.ValRomRam
-        call plugin.Get
-        jr c,baseRewind
+        call baseAsk
+        jr c,baseDecline
+baseRoom
         ld a,(fileLen+1)
         rlca
         rlca
@@ -295,26 +267,83 @@ baseBlock
 baseRomCheck
         call baseTape.CheckROM
 baseRomChecked
-        jr z,baseRewind
-baseDecline
+        jp z,pagesGate
+baseDecline                     ;romRam 0: the gate
         xor a
         ld (romRam),a
-        jr baseRewind
-baseNotRaw
-        xor a
-baseRemember
-        ld (baseFull),a
-        ld a,(hdr)
+        jp pagesGate
+
+; ATM2 can't protect the copy: there it is for a TAP whose loader fills the banks one by one, four blocks of 16K with
+; headers between them or not.
+atmBanks
+        ld a,(tzxKind)
+        or a
+        ret nz
+        ld a,(fileLen+2)
+        or a
+        ret z
+        ld b,3                  ;ATM
+        call baseHost
+        ret nz
+        ld a,33                 ;look at most this far into the tape's loader
+        ld (baseProbe),a
+atmBlock
+        ld hl,baseProbe
+        dec (hl)
+        jr z,atmRewind
+        call block
+        jr c,atmRewind
+        call posNext
+        ld hl,(dataSize)
+        ld de,#4002
+        or a
+        sbc hl,de
+        jr nz,atmOther
+        ld a,(hdr+2)
+        inc a
+        jr nz,atmBlock          ;not a data block
+        ld hl,baseFull
+        inc (hl)
+        bit 2,(hl)
+        jr z,atmBlock
+        call atmRewind
+        call baseAsk
+        jr c,baseDecline
+        jr baseRoom
+atmOther
+        ld a,(hdr)              ;a block of no bytes: the tape's end
         ld hl,hdr+1
         or (hl)
-        jr nz,baseBlock
-baseRewind
+        jr nz,atmBlock
+atmRewind                       ;the tape's start again, its input too: the ROM's check takes its page
         ld hl,0
         ld (pos),hl
         ld (pos+2),hl
         xor a
         ld (inHave),a
-        jp pagesGate
+        ret
+
+; baseHost: Z on the machine B (ValMachine) with the gate in bank 1.
+baseHost
+        ld a,(romRam)
+        or a
+        ret nz
+        push bc
+        ld a,plugin.ValMachine
+        call get
+        pop bc
+        ld a,l
+        cp b
+        ret nz
+        ld a,(gate+2)
+        inc a
+        ret
+
+; baseAsk: the ROM copy's pages and ports in romRam; CF none.
+baseAsk
+        ld hl,romRam
+        ld a,plugin.ValRomRam
+        jp plugin.Get
 
 windowedAtm
         ld a,(romRam+plugin.RomRamPorts+8)
@@ -356,7 +385,7 @@ fileRest
         or e
         ret
 
-; get: Get A (HL its value). An error: the plugin's end, QC's text for it (an earlier QC: "Needs a newer QC.").
+; get: Get A (HL its value). An error: the plugin's end, QC's text for it.
 get
         call plugin.Get
         ret nc
@@ -408,8 +437,15 @@ tapeIn
         push hl
         ld hl,tailPage
         cp (hl)
+        jr z,tapeTailPage
+        ld hl,inputTail
+        cp (hl)
         pop hl
         jr nz,tapeBufferPage
+        xor a
+        jp page
+tapeTailPage
+        pop hl
         ld a,(tailBank)
 tapeLoanPage
         push bc
@@ -574,7 +610,15 @@ scorpionUpper    equ #10
 loanLastBank    equ 15
 loanIndexBank   equ 13
 loanLastBuffer  equ 14
-loanIndexBackup equ plugin.TapeLoanAt+plugin.TapeArchiveCopyBytes
+loanTapeEnd     equ #F000       ;the archive write limit when its backup shares this bank
+loanIndexBackup equ loanTapeEnd+plugin.TapeArchiveCopyBytes
+loanIndexExtraSize equ #100
+loanIndexMainSize equ plugin.TapeIndexCopyBytes-loanIndexExtraSize
+        assert loanIndexBackup+loanIndexMainSize == #10000
+; The rest of the driver slot lies after the sorter and ProfROM calls.
+loanDriverFrom  equ tapestub.Window+plugin.TapeArchiveCopyBytes
+loanDriverBytes equ #D400-loanDriverFrom
+loanSectors     equ high plugin.TapeLoanAt-high tapestub.Window
 
 ; The 256K #1FFD map needs a complete second eight for the gate heads,
 ; even when the tape data fits in the ordinary pages.
@@ -652,21 +696,29 @@ checkTapeBanks
         ld a,(loanArchive)
         call plugin.PageIn
         ld hl,tapestub.Window
-        ld de,plugin.TapeLoanAt
+        ld de,loanTapeEnd
         ld bc,plugin.TapeArchiveCopyBytes
+        ldir
+        ld de,loanDriverBackup
+        ld bc,loanDriverBytes
         ldir
         ld a,(loanIndex)
         call plugin.PageIn
         ld hl,plugin.TapeIndexCopyAt
         ld de,copyBuf
-        ld bc,plugin.TapeIndexCopyBytes
+        ld bc,loanIndexMainSize
+        ldir
+        ld de,loanIndexExtra
+        ld bc,loanIndexExtraSize
         ldir
         ld a,(loanArchive)
         call plugin.PageIn
         ld hl,copyBuf
         ld de,loanIndexBackup
-        ld bc,plugin.TapeIndexCopyBytes
+        ld bc,loanIndexMainSize
         ldir
+        ld hl,#10000-loanTapeEnd+4
+        ld (tailRoom),hl
         ret
 
 restoreSortBanks
@@ -677,22 +729,28 @@ restoreSortBanks
         call plugin.PageIn
         ld hl,loanIndexBackup
         ld de,copyBuf
-        ld bc,plugin.TapeIndexCopyBytes
+        ld bc,loanIndexMainSize
         ldir
-        ld hl,plugin.TapeLoanAt
+        ld hl,loanTapeEnd
         ld de,tapestub.Window
         ld bc,plugin.TapeArchiveCopyBytes
         ldir
-        ld hl,plugin.TapeLoanAt
+        ld hl,loanDriverBackup
+        ld bc,loanDriverBytes
+        ldir
+        ld hl,loanTapeEnd
         ld (hl),0
-        ld de,plugin.TapeLoanAt+1
-        ld bc,#10000-plugin.TapeLoanAt-1
+        ld de,loanTapeEnd+1
+        ld bc,#10000-loanTapeEnd-1
         ldir
         ld a,(loanIndex)
         call plugin.PageIn
         ld hl,copyBuf
         ld de,plugin.TapeIndexCopyAt
-        ld bc,plugin.TapeIndexCopyBytes
+        ld bc,loanIndexMainSize
+        ldir
+        ld hl,loanIndexExtra
+        ld bc,loanIndexExtraSize
         ldir
         ld a,(loanArchive)
         ld l,a
@@ -706,9 +764,9 @@ restoreSortBanks
 ; tape's first byte (tapeFirst): kinds 0 and 1 past the stub's logic (tapestub.TapeFrom: the logic in that page),
 ; kind #FF tapestub.TapeData; in the other pages (tapeData) kind 1 past the head (tapestub.HeadEnd), else
 ; tapestub.TapeData. Kind 1 with i0 1 and K under 8 (Scorpion and KAY 256 with page 8 not the buffer's: page 0 is
-; page 6, the eight's from 1) and the file past K pages (its length and 3K, K*16K at least): the tape from page 0 on
-; (tapeBase 0, K+1 of them, the first from tapestub.TapeData, the logic's page 1 from TapeFrom), the file read 1K a
-; time; page 6 not cleared at the start (launchPages). Spoils AF, BC, HL.
+; a standard bank, the eight's from 1) and the file past K pages (its length and 3K, K*16K at least): the tape from
+; page 0 on (tapeBase 0, K+1 of them, the first from tapestub.TapeData, the logic's page 1 from TapeFrom), the file
+; read 1K a time; that bank not cleared at the start (launchPages). Spoils AF, BC, HL.
 pagesGate
         ld a,(romRam)
         or a
@@ -749,11 +807,13 @@ gateFirst
         dec h
         ret nz                  ;(i0 not 1)
         ld a,(gate+2)
+        or a
+        jr z,singlePortTail
         dec a
         ret nz                  ;(not kind 1)
         ld a,l
         cp 8
-        ret nc                  ;the full eight is already available
+        jp nc,largeGateTail     ;the initial eight is available; consider the input bank for a long tape
         ld hl,(fileLen+1)
         ld bc,3*1024/256
         add hl,bc
@@ -771,7 +831,7 @@ gateTryTail
         call plugin.Get
         jr c,gateNoTail
         ld a,h
-        cp #F0
+        cp high plugin.TapeLoanAt
         jr nz,gateNoTail
         ld a,(loanSlot)
         inc a
@@ -807,8 +867,151 @@ gateInput
         ld (tapeFirst),hl
         ld hl,4+tapestub.TapeFrom-tapestub.HeadEnd
         ld (roomExtra),hl
-        ld a,#17
-        ld (launchPages+3),a    ;keep the tape in standard bank 6 at startup
+        ld hl,launchPages+1     ;the standard bank the plugin's page 0 is: 3, or 6
+        ld a,3
+        call pageIsBank
+        jr z,gateKeepBank
+        inc hl
+        inc hl
+        ld a,6
+        call pageIsBank
+        ret nz
+gateKeepBank
+        ld (hl),#17             ;keep the tape in it at startup (bank 7 is cleared twice)
+        ret
+
+; A long tape on a single-port gate can take the input bank if it is in extended RAM.
+; It can also use the invalidated sort index below the live code at its end.
+singlePortTail
+        ld a,l
+        cp 5
+        ret c
+        cp 7
+        ret z                   ;the eighth bank is already available without the sorter
+        ld h,l
+        ld l,0
+        dup 2
+        srl h
+        rr l
+        edup
+        ld de,-((tapestub.TapeFrom-tapestub.Window+2+255)/256)
+        add hl,de               ;the available bytes in 256-byte blocks, rounded down
+        ex de,hl
+        ld hl,(fileLen+1)
+        or a
+        sbc hl,de
+        ret c
+        jr nz,singlePortLong
+        ld a,(fileLen)
+        cp #FF                  ;two bytes for the end marker; the tape starts on a block boundary
+        ret c
+singlePortLong
+        ld a,(gate)
+        cp 8
+        jr c,gateIndexTail
+        call useInputTail
+        ld de,pageBytes/256
+        sbc hl,de               ;the port comparison left carry clear
+        ret c
+gateIndexTail
+        ld a,plugin.ValTapeTail
+        call plugin.Get
+        ret c
+        ld a,c
+        or a
+        ret z                   ;the archive and index are not separate
+        ld a,h
+        cp high plugin.TapeLoanAt
+        ret nz
+        ld a,l
+        ld (tailBank),a
+        ld hl,pagesAll
+        inc (hl)
+        ld a,(hl)
+        ld (tailPage),a         ;i0 is 1, so K is the logical number of the new last page
+        ret
+
+; A gate with heads reserves their size in every bank past its first. Compare the 24-bit
+; file length with the capacity before reusing page 0 or the index.
+largeGateTail
+        ld b,a
+        dec b
+        ld hl,tapestub.TapeFrom-tapestub.Window+2
+        ld de,tapestub.HeadSize
+largeGateHeads
+        add hl,de
+        djnz largeGateHeads
+        ex de,hl
+        ld a,(gate)
+        rrca
+        rrca
+        ld c,a
+        and #3F
+        ld b,a                  ;the total capacity's upper byte before the headers
+        ld a,c
+        and #C0
+        ld h,a
+        ld l,0
+        sbc hl,de
+        ld a,b
+        sbc a,0
+        ld b,a                  ;B:HL = capacity excluding the headers and end marker
+        ex de,hl
+        ld hl,(fileLen)
+        or a
+        sbc hl,de
+        ld a,(fileLen+2)
+        sbc a,b
+        ret c
+        ld c,a
+        or h
+        or l
+        ret z
+        call useInputTail
+        ld a,c
+        or a
+        jr nz,gateIndexTail
+        ld de,pageBytes-tapestub.HeadSize
+        sbc hl,de
+        ret c
+        ret z
+        jr gateIndexTail
+
+useInputTail
+        ld a,(pagesAll)
+        inc a
+        ld (inputTail),a
+        ld (pagesAll),a
+        ret
+
+; pageIsBank: Z if the plugin's page 0 is standard bank A: a byte changed in the one is seen in the other. Page 0 in
+; after it. Keeps HL. Spoils AF, BC, DE.
+pageIsBank
+        push hl
+        push af
+        call plugin.BankIn
+        ld a,(tapestub.Window)
+        ld e,a                  ;the bank's byte
+        push de
+        xor a
+        call plugin.PageIn
+        pop de
+        ld hl,tapestub.Window
+        inc (hl)
+        pop af
+        push de
+        call plugin.BankIn
+        pop de
+        ld a,(tapestub.Window)
+        sub e
+        push af                 ;NZ: the same bank
+        xor a
+        call plugin.PageIn
+        ld hl,tapestub.Window
+        dec (hl)
+        pop af
+        pop hl
+        cp 1                    ;the byte one more
         ret
 gateNone
         inc a
@@ -1016,12 +1219,12 @@ takeReadLoan
         jr nz,loanOffset
         ld a,(tapeAt+1)
         sub high tapestub.Window-2
-        cp #30
+        cp loanSectors
         ccf
         ret c
         ld e,a
 loanOffset
-        ld a,#30
+        ld a,loanSectors
         sub e
         ld c,a
         ld b,0
@@ -1241,7 +1444,11 @@ roomExtra equ $+1
         ld hl,4
         call currentTail
         jr nz,roomSum
-        ld hl,tailExcluded+4
+        ld hl,(tailRoom)
+        inc hl
+        inc hl
+        inc hl
+        inc hl
 roomSum
         add hl,de
         ld a,0
@@ -1272,7 +1479,11 @@ roomPage
         ld a,(tailPage)
         inc a
         jr z,roomFullPage
-        ld de,tapestub.HeadEnd+tailExcluded
+        push hl
+        ld hl,(tailRoom)
+        add hl,de
+        ex de,hl
+        pop hl
 roomFullPage
         add hl,de
         ld a,c
@@ -1284,7 +1495,7 @@ roomFullPage
         or l
         ret z                   ;(NC)
         jr roomPage
-tailExcluded equ #1000+4        ;preserve the cache code, including the scanner's four-byte guard
+tailRoom dw #10000-plugin.TapeLoanAt+4 ;the live cache and the scanner's four-byte guard
 currentTail
         push hl
         ld a,(pageNow)
@@ -1343,6 +1554,18 @@ pageFrom
 ; Spoils AF, BC, DE, HL.
 pageTaken
         ld (pageNow),a
+        ld hl,tapeBase
+        add a,(hl)
+        ld hl,inputTail
+        cp (hl)
+        jr nz,tapePageReady
+        ld a,noInput            ;page 0 now holds tape data, so refill the small buffer instead
+        ld (inputPage),a
+        xor a
+        ld (inHave),a
+        call inputSet
+tapePageReady
+        ld a,(pageNow)
         or a
         jp nz,tapeIn
         call tapeIn
@@ -1358,7 +1581,7 @@ pageTaken
         ldir
         ret
 ; scanPiece scans BC bytes just put at HL. A call to a ROM loader marks the block for operand rewriting at LOAD.
-; LD BC,#7FFD or OUT (#FD),A still selects 128K, except for the first 48K lock whose bit 5 is masked here.
+; LD BC,#7FFD, OUT (#FD),A or BASIC's SAVE !" selects 128K, except for the first 48K lock whose bit 5 is masked here.
 ; The guards allow one byte before the piece and four after it. Keeps BC, DE, HL.
 scanPiece
         ld a,b
@@ -1386,11 +1609,26 @@ scanOn
         pop de
         pop hl
         ret
+scanSave
+        inc hl
+        ld a,(hl)
+        inc hl
+        sub "!"
+        jr nz,scanSaveDone
+        ld a,(hl)
+        cp #22
+scanSaveDone
+        dec hl
+        dec hl
+        jr nz,scanOn
+        jr scanSeen             ;SAVE !": BASIC 128's disk
 scanOpcode
         cp #CD
         jr z,scanCalled
         cp #C3
         jr z,scanCalled
+        cp saveToken
+        jr z,scanSave
         cp #FD
         jr nz,scanOn
         dec hl
@@ -1632,6 +1870,15 @@ leave
         ld l,e
         ld (hl),a
 legacyLeave
+        ld a,(inputTail)
+        inc a
+        jr z,indexLeave
+        dec a
+        ld l,a
+        ld h,high tapestub.Lent
+        ld a,(tapestub.Lent)
+        ld (hl),a               ;move page 0's banking code to its tape slot
+indexLeave
         ld a,(tailPage)
         inc a
         jr z,leaveReady
@@ -1945,6 +2192,7 @@ want128
         db 0                    ;not 0: the tape's #7FFD seen (scanPiece)
 mode
         db 0                    ;0: 1, 1: 2, 2: 3
+inputTail       db #FF          ;input page remapped to this tape slot
 tailPage        db #FF          ;the virtual page beyond the ordinary tape pages
 tailBank        db 0            ;its logical PageIn number
 loanSlot        db #FF          ;index bank reinserted into the tape's page run
@@ -1953,11 +2201,19 @@ loanArchive     db 0
 loanSaved       db 0
 gate            ds 16,0
 romRam          ds plugin.RomRamSize,0
-        assert $ <= #A300        ;the two records must fit QC's first swap chunk
+profPanels      ds plugin.PanelsSize,0
+        assert $ <= #A300        ;the three records must fit QC's first swap chunk
         include "stub.asm"
         include "base.asm"
         include "atm.asm"
+; A loan of the archive (Scorpion, KAY) excludes ROM copies in RAM. Back up the drivers and the last part
+; of the index over that code, keeping the whole backup below #10000.
+loanDriverBackup
+loanIndexExtra  equ $+loanDriverBytes
         include "ts.asm"
+        assert $ >= loanIndexExtra+loanIndexExtraSize
+        include "prof.asm"
+        include "../common/neogs-sound.asm"
 Image
 copyBuf         equ (Image+255)&#FF00 ;a piece of the file (noInput: the input)
 NameText        equ copyBuf     ;FileName's 256 bytes (statusShown's, before the file is read)

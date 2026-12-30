@@ -24,7 +24,7 @@ ViewHeight      equ 24
 StackRoom       equ 96          ;our calls, QC's FnRead, the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockLength+2) ;64K and more: not a macroscreen's
@@ -35,7 +35,7 @@ Start
         ld (fileLength),hl
         ld de,-HeaderSize
         add hl,de
-        jp nc,notMine
+        jr nc,incomplete
         ld hl,Window
         ld de,signature
         ld b,4
@@ -83,15 +83,19 @@ dimensions
         ld a,(width)
         call multiply           ;HL = W * H
         call cellsBytes
-        jp c,notMine
+        jr c,incomplete
         ld de,HeaderSize
         add hl,de
-        jp c,notMine
+        jr c,incomplete
         ex de,hl
         ld hl,(fileLength)
         or a
         sbc hl,de
-        jp c,notMine
+        jr nc,complete
+incomplete
+        ld hl,incompleteText
+        jp tellError
+complete
         call place
         jp c,leaveError
         ld a,(width)            ;the view: 32 x 24 cells at most, a smaller picture in the middle
@@ -129,6 +133,8 @@ clearedAll
         call slideshow.Once
         call nz,swapIcons
         ld e,0                  ;the screen shown
+waitIn
+        call slideshow.WaitPageIn
 frame
         ei
         halt
@@ -144,9 +150,10 @@ shown
         push de
         call scrollKey
         pop de
-        jr nz,frame             ;a scroll key held (taken or past the edge)
+        jr nz,waitIn             ;a scroll key held (taken or past the edge)
         call slideshow.RawKey
         jr z,noKey
+        call slideshow.WaitPageOut
         cp " "
         jr z,switchSingle
         cp "l"
@@ -155,7 +162,7 @@ shown
         call slideshow.Toggle
         call swapIcons
         pop de
-        jr frame
+        jr waitIn
 switchSingle
         ld a,(single)
         or a
@@ -164,13 +171,13 @@ switchSingle
         xor KindStandard
         ld (phase),a
         call draw
-        jr frame
+        jr waitIn
 leaveSpace
         ld a," "
         jr leaveKey
 noKey
         call slideshow.Expired
-        jr nc,frame
+        jr nc,waitIn
         ld a,13                 ;same as Enter
 leaveKey
         push af
@@ -183,6 +190,7 @@ notMine
         jp plugin.Exit
 leaveError
         ld hl,errorText
+tellError
         ld a,plugin.ValError
         call plugin.Put
         ld a,plugin.ReasonError
@@ -192,6 +200,8 @@ signature
         db "chr$"
 errorText
         db "Can't read the picture.",0
+incompleteText
+        db "Incomplete file.",0
 
 ; place: the file in the plugin's pages when they hold it (inPages 1; its first 16K in page 0 already, the rest read
 ; into pages 1..; a file in the pages there already), else inPages 0: its rows read a time each. CF: QC's error.
@@ -510,6 +520,7 @@ toEnd
         jr z,scrolled
         inc (hl)
 redraw
+        call slideshow.WaitPageOut
         call draw
 scrolled
         or 1                    ;NZ: a key down

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- A test page for QReader: every tag and entity a viewer meets in .md and small HTML pages. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Теги и сущности: проверка QReader</title>
+<style>
+/* hidden: <b>not bold</b> & not text */
+body { color: #000; }
+</style>
+<script type="text/javascript">
+  if (a < b && c > d) { document.write("<p>скрипт не виден</p>"); }
+</script>
+</head>
+<body>
+
+<h1>Заголовок 1: Теги и сущности</h1>
+<h2>Заголовок 2</h2>
+<h3>Заголовок 3</h3>
+<h4>Заголовок 4</h4>
+<h5>Заголовок 5</h5>
+<h6>Заголовок 6</h6>
+
+<p align="center"><img src="logo.png" alt="Quick Commander" width="256"></p>
+
+<p>Обычный абзац. <b>Жирный</b>, <strong>strong</strong>, <i>курсив</i>, <em>em</em>,
+<b><i>жирный курсив</i></b>, <code>код</code>, <kbd>Caps Shift</kbd>+<kbd>5</kbd>,
+<u>подчёркнутый</u>, <s>зачёркнутый</s>, <del>del</del>, <small>small</small>,
+<mark>mark</mark>, x<sup>2</sup>, H<sub>2</sub>O, <span style="color:red">span</span>.</p>
+
+<p>Пробелы    и
+переводы строк    внутри абзаца
+дают один пробел.</p>
+
+<p>Перевод строки:<br>после br,<br/>после br/,<BR>после BR, <br />после br /.</p>
+
+<hr>
+
+<p>Ссылки: <a href="page2.htm">вторая страница</a>, <a href="README_rus.html">README по-русски</a>,
+<a href="README.html#plugins">README, раздел</a>, <a href="https://zxby.org/">zxby.org</a>,
+<a name="anchor">якорь</a>, <a href="#anchor">к якорю</a>,
+<a title="a > b" href="page2.htm">знак &gt; в кавычках атрибута</a>,
+<a
+ href="page2.htm"
+ class="multi">тег на трёх строках</a>.</p>
+
+<p>Картинки: <img src="a.png" alt="картинка с alt">, без alt: <img src="b.png">, alt с сущностью:
+<img src="c.png" alt="AT&amp;T">.</p>
+
+<ul>
+<li>Список, пункт 1
+<li>Пункт 2 без закрывающего тега
+<li>Пункт 3
+  <ul>
+  <li>Вложенный 3.1</li>
+  <li>Вложенный 3.2</li>
+  </ul>
+</li>
+</ul>
+
+<ol>
+<li>Нумерованный 1</li>
+<li>Нумерованный 2</li>
+<li value="10">С номером 10</li>
+</ol>
+
+<blockquote>Цитата: <q>короткая цитата</q> внутри.</blockquote>
+
+<pre>
+Код в pre:  пробелы    сохраняются,
+  отступы тоже. Теги &lt;b&gt; как текст, <b>а этот жирный?</b>
+    ld hl,#4000 : ld (hl),a
+</pre>
+
+<table>
+<tr><th>Сборка</th><th>Экран</th><th>Скролл</th></tr>
+<tr><td>QReader</td><td>256×192</td><td>программный</td></tr>
+<tr><td>QReadGMX</td><td>640×200</td><td>аппаратный</td></tr>
+<tr><td colspan="2">Две ячейки в одной</td><td>—</td></tr>
+</table>
+
+<dl>
+<dt>Термин</dt>
+<dd>Его определение.</dd>
+</dl>
+
+<details>
+<summary>Скрытое под summary</summary>
+<p>Текст внутри details.</p>
+</details>
+
+<div>Блок div.</div><div>Второй div подряд.</div>
+
+<h2>Сущности</h2>
+
+<p>Именованные: &amp; &lt; &gt; &quot; &apos; [&nbsp;] &copy; &reg; &trade; &mdash; &ndash; &laquo;ёлки&raquo;
+&hellip; &bull; &deg; &times; &euro; &sect; &para; &middot;.</p>
+<p>Числовые: &#8470; &#169; &#xA9; &#x2014; &#8211; &#171;&#187; &#1040;&#1041;&#1042; &#x410;.</p>
+<p>Неизвестные и голые: &foo; AT&T; a &lt b; 3 &amp 4; a < b и c > d; 5 <= 6.</p>
+
+<h2>Неизвестные теги</h2>
+
+<p>Имя файла &lt;folder&gt;.asm словами и тегом: <folder>.asm, <custom-tag>свой тег</custom-tag>,
+<ns:tag attr="1"/> XML-тег, <font face="Arial" color="#ff0000">font</font>, <center>center</center>.</p>
+
+<!--
+  Многострочный комментарий: <b>не виден</b>
+  и всё здесь скрыто.
+-->
+<p>После комментария. <!-- короткий --> Конец страницы.</p>
+
+<noscript><p>noscript</p></noscript>
+
+</body>
+</html>

@@ -1,28 +1,35 @@
 ; SPDX-License-Identifier: MIT AND BSD-3-Clause (see LICENSE and ../unzx0/LICENSE)
 ;
-; Write a streamed ZX0 result with a two-page history.
+; Write a streamed ZX0 result with up to two pages of history.
         device ZXSPECTRUM128
         include "../plugin.asm"
+        include "../common/convert-target.asm"
         module un
 
 Window          equ #C000
 InputSize       equ #800
 zxCopySize      equ 256
 
+        define GUARD_KEPT
+        include "../common/page-guard.asm"
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,plugin.FlagTurbo,0,0
+        pluginHeader Size,plugin.KindConvert,plugin.FlagTurbo,0,0,0
 Start
         ld a,plugin.ValPages
         call plugin.Get
         ld a,l
+        ld (WorkingPages),a
         cp 2
-        jp c,noMemory
-        ld (workingPages),a
-        xor a
-        call savefile.Target
-        ld hl,badOutput
-        jp c,failedText
+        jr nc,checkTarget
+        ld a,plugin.ValMachineCaps
+        call plugin.Get
+        bit 3,l
+        assert plugin.MachineDirectPaging == 1<<3
+        jp z,no48
+checkTarget
+        checkConvertTarget failedText
         ld (outputKind),a
+        call GuardStart
         ld l,(ix+plugin.BlockLength)
         ld h,(ix+plugin.BlockLength+1)
         ld a,(ix+plugin.BlockLength+2)
@@ -79,7 +86,7 @@ checkHrust1
 zxStart
         ; QC has already loaded the prefix in page 0. Keep it as a 16K
         ; source window if there are also two pages left for the result.
-        ld a,(workingPages)
+        ld a,(WorkingPages)
         cp 3
         jr c,zxWideInput
         ld hl,zxOutBase
@@ -112,6 +119,10 @@ zxPrimed
         call zxMapCurrent
         pop hl
         ld de,Window
+        ld bc,(storedLength)
+        ld a,b
+        or c
+        jp nz,storedLiterals
         ld bc,#FFFF
         push bc
         inc bc
@@ -224,7 +235,7 @@ zxRefill
         ld bc,(zxInputSize)
         ld de,high ZxSource*256
         ld a,plugin.FnRead
-        call plugin.Call
+        call GuardCall
         jp c,failed
         ld (inputBlock),hl
         jr zxReadReady
@@ -237,7 +248,7 @@ zxReadStaged
         ld bc,#4000
         ld de,0
         ld a,plugin.FnRead
-        call plugin.Call
+        call GuardCall
         jp c,failed
         ld (inputBlock),hl
         ld hl,Window
@@ -344,6 +355,17 @@ zxMatchValid
         bit 7,h
         jp z,NotPacked
 zxMatchRing
+        ld a,(WorkingPages)
+        dec a
+        jr nz,zxMatchTwoSlots
+        ; Once the history wraps, a match can still use every byte of its
+        ; preceding window. Older data was already handed to the writer.
+        ld a,(zxDistance+1)
+        cp high (-#4000)
+        jp c,noMemory
+        xor a
+        jr zxMatchMapped
+zxMatchTwoSlots
         ld a,(zxSlot)
         bit 7,h
         jr z,zxMatchSame
@@ -435,6 +457,30 @@ zxCount
         or c
         ld bc,0
         ret
+
+; A stored Hrust block consists of one literal run after its header.
+; Reuse the ZX0 writer's input buffer and output flushes.
+WriteStored
+        ld a,h
+        or l
+        jp z,NotPacked
+        ld (storedLength),hl
+        ld de,hru.BlockHeader
+        add hl,de
+        ld (inputLeft),hl
+        ld a,0
+        adc a,a
+        ld (inputLeft+2),a
+        jp zxStart
+storedLiterals
+        assert low ZxSource == 0
+        ld l,hru.BlockHeader
+        exx
+        ld c,0
+        exx
+        call zxPutLiterals
+        jp zxFinish
+
 zxChunk
         push hl
         ld hl,0
@@ -484,9 +530,13 @@ zxTurn
         inc a
         ld (zxOutPage),a
 turnCounted
+        ld a,(WorkingPages)
+        dec a
+        jr z,turnMapped
         ld a,(zxSlot)
         xor 1
         ld (zxSlot),a
+turnMapped
         call zxMapCurrent
         ld de,Window
         pop hl
@@ -500,6 +550,8 @@ writePage
         push bc
         exx
         push bc
+        call zxMapCurrent       ;a Hrust block's page is not in yet
+        call ProgramPage
         ld a,(zxOutBase)
         ld d,a
         ld a,(zxSlot)
@@ -507,7 +559,7 @@ writePage
         ld d,a
         ld e,0
         ld a,plugin.FnWrite
-        call plugin.Call
+        call GuardCall
         jp c,failed
         pop bc
         exx
@@ -574,10 +626,14 @@ ask
         ld hl,Name
         ld de,unpackPrompt
         call savefile.OpenAt
-        jp nc,savefile.StopHint
+        jr nc,asked
         cp plugin.ErrCancelled
-        jr z,done
-        jr failed
+        jp z,done
+        jp failed
+asked
+        call savefile.StopHint
+        call GuardAsked
+        jp GuardKeep
 
 ; Write the checked Hrust block from the pages it occupies. BC = total length.
 WriteBlock
@@ -607,8 +663,16 @@ blockPart
         jr blockNext
 
 publish
-        ld de,0
+        call ProgramClose
         ld a,plugin.FnClose
+        call GuardAsked
+        call plugin.Call
+        jr nc,done
+        cp plugin.ErrParameter
+        jr nz,failed
+        ld de,0                 ;a host before QC 4.30, a folder's file: the draft is still open
+        ld a,plugin.FnClose
+        call GuardAsked
         call plugin.Call
         jr c,failed
         jr done
@@ -639,28 +703,36 @@ TooLong
         ld hl,TooLongText
         jr showFailure
 noMemory
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        ld a,l
-        and plugin.MachineDirectPaging
-        ld hl,noMemoryText      ;a 128K's memory: its advice
-        jr nz,showFailure
+        ld hl,noMemoryText
+        jr showFailure
+no48
         ld hl,no48Text          ;a 48K's: no advice
 showFailure
 failedText
+        call GuardAsked
+failureShown
         ld a,plugin.ValError
         call plugin.Put
-
-failed
+failedExit
         ; QC cancels an open output on Exit and keeps the last error.
         ld a,plugin.ReasonError
         jp plugin.Exit
+failed                          ;A the host's error
+        call GuardAsked
+        ld hl,writeText
+        cp plugin.ErrWrite
+        jr z,failedText
+        jr failedExit
 done
+        call GuardAsked
         xor a
         jp plugin.Exit
 
-workingPages    db 0
+        include "program.asm"
+
+WorkingPages    db 0
 outputKind      db 0
+storedLength    dw 0
 zxOutBase       db 0
 zxStagedAt      dw 0
 
@@ -668,13 +740,14 @@ Name
         db 0,"        ","C  "
         dw #8000
 unpackPrompt db "Unpack file: ",0
-badOutput    db "Not into an SCL or a tape.",0
+writeText    db "The disk failed.",0
+        convertTargetText
 notPacked
         db "Not packed.",0
 TooLongText
         db "Too long.",0
 noMemoryText
-        db "Not enough memory: needs 256K or esxDOS.",0
+        db "Not enough memory.",0
 no48Text
         db "Not available on 48K.",0
 inputLeft
@@ -712,6 +785,18 @@ zxSourceSize    equ #E00
         endmodule
         include "../common/save-file.asm"
         module un
+GuardPage       equ 8
+GuardPanels     equ savefile.Panels
+        guardStartCode
+        guardCheckCode
+        guardCopyCode
+        guardData
+GuardFailed
+        ld hl,GuardText
+        jp failureShown
+        align #100
+GuardBuffer
+        ds 256
         ds 128                  ;stack
 Size            equ $-plugin.At
         assert Size <= plugin.SizeMost

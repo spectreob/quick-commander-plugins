@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,6 +67,26 @@ func built(tt *testing.T, name string) []byte {
 func Plugin(tt *testing.T, name string) []byte {
 	tt.Helper()
 	return built(tt, name)
+}
+
+// InC builds the folder's plugin in C with SDCC and returns it. Till the test's end Plugin and Sym take that build.
+// Without SDCC the test is skipped.
+func InC(tt *testing.T, folder string) []byte {
+	tt.Helper()
+	sdcc := os.Getenv("SDCC")
+	if sdcc == "" {
+		sdcc = "sdcc"
+	}
+	if _, err := exec.LookPath(sdcc); err != nil {
+		tt.Skipf("no SDCC, so %s isn't built here", folder)
+	}
+	out := tt.TempDir()
+	build := exec.Command("go", "run", "./common/c/build", "-o", out, folder)
+	build.Dir = Folder()
+	text, err := build.CombinedOutput()
+	require.NoError(tt, err, "%s", text)
+	tt.Setenv("PLUGINS_OUT", out)
+	return Plugin(tt, strings.ToUpper(folder))
 }
 
 // Sym is the label's value in a plugin's symbols (file: "playfls.sym", the label "fls.playFrame").

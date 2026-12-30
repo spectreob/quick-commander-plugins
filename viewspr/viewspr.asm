@@ -20,7 +20,7 @@ EndKey          equ #C8
 HomeKey         equ #C7
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockEsx)
@@ -84,6 +84,7 @@ paletteReady
         jp spriteBegin
 
 keyLoop
+        call WaitPageIn
         ei
         push ix
         call MousePoll
@@ -103,6 +104,7 @@ waitKey
         call z,mouseRepeat
         or a
         jr z,keyLoop
+        call WaitPageOut
         bit 7,a
         call nz,mouseKey
         or a
@@ -170,7 +172,7 @@ keyTable
         db 0
 
 mouseRepeat
-        ld a,(mouseHeld)
+        ld a,(MouseHeld)
         or a
         ret z
         ld bc,#FADF
@@ -178,7 +180,7 @@ mouseRepeat
         cpl
         and 7
         jr nz,mouseAction
-        ld (mouseHeld),a
+        ld (MouseHeld),a
         ret
 mouseKey
         cp plugin.KeyMouse|plugin.MouseRight
@@ -187,7 +189,7 @@ mouseKey
         ret c                   ;extended keyboard codes
         cp plugin.KeyMouse+8
         ret nc
-        ld (mouseHeld),a
+        ld (MouseHeld),a
 mouseAction
         ld hl,(MousePlace)
         ld a,h
@@ -588,9 +590,9 @@ cached          db 0
         include "../common/move.asm"
 infoColour      db 0
 clockFrames     db 16
-mouseHeld       db 0
         include "../common/clock.asm"
         include "../common/view-mouse.asm"
+        include "../common/wait-page.asm"
 Image
         align 256
 Bounce          equ $

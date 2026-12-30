@@ -10,7 +10,7 @@ import (
 
 func TestHelpNoMemoryKey(tt *testing.T) {
 	h := help(tt, testkit.PanelModeFiles, testkit.PanelDrive, 0xFF, false)
-	for i, title := range []string{"Help: file menu", "Help: main menu"} {
+	for i, title := range []string{"Help: drive", "Help: folders"} {
 		if i != 0 {
 			h.Key(' ')
 			require.NoError(tt, h.Run(20))

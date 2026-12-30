@@ -1,9 +1,7 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; 4-bit BMP viewer for TS-Conf, a QC plugin for files of the extension BMP (MENU.INI): an uncompressed picture of 16
-; colours on TS-Conf's 16-colour screen of 256x192, 320x200 or 320x240, the least the picture fits (a larger one
-; 320x240's middle), its palette in the palette's colours 0..15 (the Spectrum's, 240..255, untouched). The picture's
-; part is common/bmp.asm.
+; BMP viewer for TS-Conf: 4, 8 and 24 bits, read in parts and shrunk to 320x200 in 240 colours.
+; A 4-bit picture that fits 320x240 is shown in its own 16 colours on the least screen it fits.
 ;
 ; Build: just build in the plugins' folder, or sjasmplus viewbms/viewbms.asm (writes the file VIEWBMS).
         device ZXSPECTRUM128
@@ -11,7 +9,7 @@
         module bms
 
 Window          equ #C000       ;the file's first 16K
-StackRoom       equ 64
+StackRoom       equ 192
 VConfig         equ #00AF       ;bits 7-6 the size, bit 4 no tiles and sprites, bits 1-0 the mode (1: 16 colours)
 VPage           equ #01AF       ;the screen's first page
 GXOffset        equ #02AF       ;#02AF-#05AF: the screen's X and Y offsets
@@ -23,10 +21,26 @@ Modes           equ #11         ;16 colours, no tiles and sprites; 256x192 (#11)
 
 headerFlags     equ plugin.FlagCovers|plugin.FlagTurbo
         org plugin.At
-        pluginHeader Size,plugin.KindView,headerFlags,plugin.MachineTsVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindView,headerFlags,plugin.MachineTsVideo|plugin.MachineDirectPaging,0,5
 Start
         assert Start == plugin.Entry
-        jp BmpStart
+        ld a,(Window+28)
+        cp 4
+        jp nz,stream.PictureView
+        ld a,(ix+plugin.BlockLength+2)
+        or a
+        jp nz,stream.PictureView
+        ld hl,(Window+18)
+        ld de,320+1
+        or a
+        sbc hl,de
+        jp nc,stream.PictureView
+        ld hl,(Window+22)
+        ld de,240+1
+        or a
+        sbc hl,de
+        jp nc,stream.PictureView
+        jp BmpLegacyStart
 
 ; Prepare chooses the least screen the picture fits. NC.
 Prepare
@@ -181,12 +195,15 @@ LineOut
         ret
 
         include "../common/bmp.asm"
+        include "../common/bmp-legacy.asm"
 ScreenWidth     dw 0
 ScreenHeight    dw 0
 mode            db 0
+        include "stream.asm"
 Image
 Line            equ (Image+255)&#FF00
-Size            equ Line+256+StackRoom-plugin.At
+Size            equ stream.ResultEnd+StackRoom-plugin.At
+        assert Size <= 8960
 
         savebin "VIEWBMS",plugin.At,Image-plugin.At
         endmodule

@@ -153,14 +153,10 @@ runCell
         jr nz,run
         ld a,plugin.ValMusic
         call plugin.Get
-        jr nc,musicTaken
-        ld l,0                  ;(an earlier QC's: looping, not fast)
-musicTaken
         ld a,l
         ld (music),a
         ld a,plugin.ValControls ;the mouse: mouseOn, mouseRight
         call plugin.Get
-        jr c,mouseTaken         ;(an earlier QC's: none)
         bit 0,l
         jr z,mouseTaken
         xor a
@@ -388,7 +384,6 @@ songNameless
         ld a,plugin.ValLongName
         call plugin.Get
         ld de,22*256+8*CharWidth
-        jr c,songShortName      ;(an earlier QC's: none such)
         ld a,l
         ld hl,NameBuffer
         or a                    ;(CF 0)

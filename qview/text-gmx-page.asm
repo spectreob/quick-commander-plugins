@@ -5,8 +5,7 @@
 ; Draw the next page in the other screen. Keep the existing information row there
 ; so the generic percent, length and clock updates can overwrite just their fields.
 gmxPageStart
-        ld de,infoRow*256
-        call gmxCell
+        call gmxInfoCell
         push hl
         ld a,3
         call gmxPageInfo

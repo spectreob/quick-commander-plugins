@@ -114,11 +114,11 @@ func storedBlock(data []byte) []byte {
 func TestHruStored(tt *testing.T) {
 	t := testkit.New(tt)
 	most := int(testkit.Sym(tt, "unhrust.sym", "hru.BufferSize")) - 8
-	data := mixed(t, 0xffff-8)
+	data := mixed(t, 0xffff)
 	for _, n := range []int{1, 300, most, most + 1, 0x4000} {
 		given(tt, "DATA.P_C", storedBlock(data[:n]), data[:n], "C", "stored")
 	}
-	for _, n := range []int{0x4001, 0xC000, len(data)} {
+	for _, n := range []int{0x4001, 0xC000, 65527, 65528, 65529, len(data)} {
 		file := storedBlock(data[:n])
 		h := unpackedOn(tt, testkit.Pentagon512, "DATA.P_C", file)
 		require.Equal(tt, testkit.ReasonAs, h.Reason, n)

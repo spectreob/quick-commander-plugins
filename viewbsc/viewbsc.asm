@@ -19,6 +19,7 @@
 ; Build: just build in the plugins' folder, or sjasmplus viewbsc/viewbsc.asm (writes the file 11136).
         device ZXSPECTRUM128
         include "../plugin.asm"
+        include "../common/picture-speed.inc"
         include "../common/picture-mouse.inc"
         module bsc
 
@@ -52,7 +53,7 @@ StackRoom       equ plugin.At+Size-((high Table+1)*#101+3)
         assert low Table == 0 && StackRoom >= 256
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         jp main
@@ -82,6 +83,7 @@ main
         call nz,borderSign      ;some changes didn't make it
         ld hl,borderAttributes
         ld (originalAttributes),hl
+        picture_speed plugin.TurboExact
         jp ShowBorder
 mainPlain
         call borderSign

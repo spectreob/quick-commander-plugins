@@ -447,6 +447,7 @@ packedFallback
         jp selectView
 showPackedError
         ld hl,packedError
+showDecodeError
         ld a,plugin.ValError
         call TxtPut
         ld a,plugin.ReasonError

@@ -75,9 +75,12 @@ pauseMode equ $+1
         ld a,0                  ;1: l, f or c in the pause, the pause goes on
         or a
         jp nz,pauseAgain
+playWait
+        call WaitPageIn
 playFrame
         ei
         halt
+        call WaitPageOut         ;the frame reads the module in the working page
         call Frame
         jr nc,frameKey
         ld a,(Setup)            ;the song's end: the next file, with the looping from the beginning
@@ -86,14 +89,16 @@ playFrame
         jp restart
 frameKey
         call KeyRead
-        jr z,playFrame
-; keyPlaying: l, f and c change a mode as the music plays on (the AY not muted: no gap in the sound), in the pause as
-; it stays; 5, 8 and Space (keys.asm's, an AY file's songs) are no key; the other keys (keyMuted) mute it first: p or
-; the right button the pause till one of them again, b from the beginning, Enter or 0 the next file, another key back
-; to QC.
+        jr z,playWait
+; keyPlaying: f and c change a mode as the music plays on (the AY not muted: no gap in the sound), l so too but with
+; the AY muted (QC may write the looping into its CMOS as it is put, a pause of a few frames; the next Frame writes
+; the AY again), each in the pause as it stays; 5, 8 and Space (keys.asm's, an AY file's songs) are no key; the other
+; keys (keyMuted) mute it first: p or the right button the pause till one of them again, b from the beginning, Enter or
+; 0 the next file, another key back to QC.
 keyPlaying
         cp "l"
         jr nz,keyFast
+        call Mute               ;(in the pause: muted again, still silent)
         ld a,plugin.MusicNoLoop
 ; musicChanged flips the bits A of music and puts it to QC (ValMusic), then plays on with it.
 musicChanged
@@ -139,16 +144,22 @@ keyMuted
         jr nz,keyBegin
 paused
         ld a,1
+        ifdef CHECK_SOURCE_AFTER_PAUSE
+        ld (checkSourceAfterPause),a
+        endif
         ld (pauseMode),a
 pauseAgain
         ld hl,iconPause
         ld e,low Line23+fastCell
         call drawIcon
+pauseWait
+        call WaitPageIn
 pauseFrame
         ei
         halt
+        call WaitPageOut
         call KeyRead
-        jr z,pauseFrame
+        jr z,pauseWait
         cp plugin.KeyMouse|plugin.MouseRight
         jr z,pauseEnd
         cp "p"
@@ -205,6 +216,22 @@ line23Colour
         ldir
         ret
 
+        ifdef CHECK_SOURCE_AFTER_PAUSE
+; The card may change during a pause. Check it before the next streamed read.
+RecheckSource
+        ld a,(checkSourceAfterPause)
+        or a
+        ret z
+        xor a
+        ld (checkSourceAfterPause),a
+        ld hl,checkingSource
+        ld bc,checkingSourceEnd-checkingSource
+        ld e,plugin.PromptLine
+        ld a,plugin.FnPrompt
+        call plugin.Call
+        call screenSet
+        call ShowFormat
+        endif
 ; showMode shows the modes as icons: fast playing, the looping, TurboSound (TurboMark) and the order of the channels.
 showMode
         ld a,(quarksPerFrame)
@@ -275,6 +302,14 @@ modeColours
         db Bright|Green, Bright|Green
         db Bright|Cyan
         db Bright|White, Bright|White, Bright|White
+
+        ifdef CHECK_SOURCE_AFTER_PAUSE
+checkingSource
+        db "Loading..."
+checkingSourceEnd
+checkSourceAfterPause
+        db 0
+        endif
 
 turboText
         db "TS"
@@ -380,3 +415,4 @@ noAyText
         db "No AY","."+#80
 
         include "../common/single-screen.asm"
+        include "../common/wait-page.asm"

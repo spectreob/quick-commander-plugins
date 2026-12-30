@@ -102,6 +102,9 @@ func Probe(length int) ([]byte, []ProbeStep) {
 		{Name: "ValLongName", Point: Get, A: ValLongName, HL: ProbeName, Out: OutHL},
 		{Name: "its characters", Peek: ProbeName, Out: OutHL},
 		{Name: "its end", Peek: ProbeName + 4, Out: OutHL},
+		{Name: "ValFolder", Point: Get, A: ValFolder, HL: ProbeName, Out: OutHL},
+		{Name: "the folder", Peek: ProbeName, Out: OutHL},
+		{Name: "ValFolder past the memory", Point: Get, A: ValFolder, HL: 0xBF01},
 		{Name: "ValControls", Point: Get, A: ValControls},
 		{Name: "FnKey none", Point: Call, A: FnKey, Out: OutA | OutZ},
 		{Name: "FnPrint", Point: Call, A: FnPrint, BC: 0x0300, DE: 0x1600, HL: ProbeText, Out: OutDE | OutHL},
@@ -132,7 +135,7 @@ func Probe(length int) ([]byte, []ProbeStep) {
 		w([]byte{0x22}, at)            // LD (nn),HL
 	}
 	code = append(code, 0xC9) // RET
-	p := append([]byte{'Q', 'C', 'P', Version, 0, probeSize & 0xFF, probeSize >> 8, 0, 0}, code...)
+	p := append([]byte{'Q', 'C', 'P', Version, 0, probeSize & 0xFF, probeSize >> 8, 0, 0, 0, 0, 0}, code...)
 	text := []byte("Probe text.")
 	text[len(text)-1] |= 0x80
 	p = append(p, make([]byte, ProbeText-At-len(p))...)

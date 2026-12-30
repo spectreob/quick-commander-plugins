@@ -3,10 +3,14 @@
         include "../plugin.asm"
         include "../common/page-port.asm"
 requiredDevices equ plugin.DeviceNoEsxdos
-headerFlags     equ plugin.FlagCovers|plugin.FlagTurbo
+headerFlags     equ plugin.FlagTurbo
         org plugin.At
-        pluginHeader fileSize,plugin.KindRun,headerFlags,plugin.MachineDirectPaging,requiredDevices
+        pluginHeader fileSize,plugin.KindRun,headerFlags,plugin.MachineDirectPaging,requiredDevices,0
 
+descriptor      equ #5CDD
+romEntry        equ #3D13
+romRead         equ #13
+window          equ #C000
 page1Port       equ #11AF
 lastDiskBlock   equ 2560
 trackBytes      equ 4096
@@ -20,6 +24,8 @@ basicEntry      equ #1303
 basicClear      equ #1EB7
 basicStatement  equ #1B76
 basicRamtop     equ #FF00
+basicStack      equ #B4         ;its room under RAMTOP
+promptRamtop    equ #FF57       ;the ROM's own after a reset
 dosTrampoline   equ #3D2F
 dosMakeBuffer   equ #294A
 dosLoadFile     equ #2920
@@ -28,6 +34,13 @@ dosMenu         equ #0239
 bootCode        equ #5B80
 
 start
+        ld a,plugin.ValLaunchKey
+        call plugin.Get
+        ld a,l
+        ld hl,driveKeys
+        ld bc,driveKeysSize
+        cpir
+        jp z,mounted            ;no file: QC has found no disk in the drive of this key
         ld a,(ix+plugin.BlockEsx)
         or a
         jp nz,refuse
@@ -38,12 +51,6 @@ start
         jr z,machineKnown
         ld (tsMachine),a
 machineKnown
-        ld a,plugin.ValMachine
-        call plugin.Get
-        jp c,refuse
-        ld a,h
-        and #FC
-        ld (cmosClosed),a
         ld a,(ix+plugin.BlockExtension)
         and #DF
         cp "T"
@@ -75,86 +82,61 @@ typeKnown
         ld a,plugin.ValRamDisk
         call plugin.Get
         jp c,refuse
-        ld a,(tsMachine)
+        ld a,(ramInfo+plugin.RamDiskTop)
         or a
-        jr nz,ramKnown
+        jr z,noRam
         ld a,(ramInfo+plugin.RamDiskDrive)
         inc a
         jp z,refuse
-        ld a,(ramInfo)
+        jr ramKnown
+noRam
+        ld a,(tsMachine)
         or a
-        jp z,refuse
+        jp nz,noRamDisk
+        call profTest
+        jp c,refuse
+        ld a,1
+        ld (profRom),a
 ramKnown
+        call NeoGsAsk
         ld a,plugin.ValLaunchKey
         call plugin.Get
         ld a,l
-        cp " "
-        jr z,mountOnlySet
         sub "A"
         cp 4
         jr nc,wantEntry
-mountOnlySet
+        ld (profWanted),a
         ld a,1
         ld (mountOnly),a
 wantEntry
         ld a,(mountOnly)
         or a
-        jr nz,entryUnknown
-        ld a,l
-        cp "<"
+        jr z,runEntry
+        ld a,(profRom)
+        or a
         jr z,entryUnknown
+        ld hl,profPanels
+        ld a,plugin.ValPanels
+        call plugin.Get
+        jp c,refuse
+        ld a,(profPanels+plugin.PanelsCan)
+        and plugin.PanelCanMount
+        jp nz,refuse            ;a Gotek was found: QC puts the image there
+        jr entryUnknown
+runEntry
         ld a,plugin.ValEntry
         call plugin.Get
         jr c,entryUnknown
         ld (selectedEntry),hl
 entryUnknown
         pop ix
-        ld a,(tsMachine)
-        or a
-        jr z,nativeInput
-        ld a,(ramInfo+plugin.RamDiskTop)
-        cp ramFirst
-        jr nz,newTs
-        call checkRom
-        ld a,romUnknown
-        jr nz,tsVerified
-        ld a,ramReused
-        jr tsVerified
-newTs
-        call verify
-tsVerified
-        ei
-        ld (result),a
-        ld hl,unknown
-        cp romUnknown
-        jp z,tell
-        ld hl,busy
-        cp vdosBusy
-        jp z,tell
-        ld hl,clockError
-        cp noCmos
-        jp z,tell
-        jr validateInput
-
-nativeInput
-        ld a,ramReused
-        ld (result),a
-validateInput
         call inputHeader
         jp c,badImage
         call findBoot
         jp c,badImage
-        ld a,(tsMachine)
+        ld a,(profRom)
         or a
-        jr z,nativeCapacity
-        ld a,160
-        ld (ramInfo+plugin.RamDiskTracks),a
-        ld (ramInfo+plugin.RamDiskFormat),a
-        ld a,10
-        ld (ramInfo+plugin.RamDiskLimit),a
-        ld a,ramFirst
-        ld (ramInfo+plugin.RamDiskBanks),a
-nativeCapacity
+        jp nz,profRun
         jp writeNative
 
 cancel
@@ -163,6 +145,9 @@ cancel
 refuse
         ld a,plugin.ReasonNotMine
         jp plugin.Exit
+noRamDisk
+        ld hl,noRamText
+        jr tell
 badImage
         ld hl,badImageText
         jr tell
@@ -172,9 +157,6 @@ tooManyFiles
 doesNotFit
         ld a,plugin.ReasonDiskTooLarge
         jp plugin.Exit
-notEnough
-        ld hl,notEnoughText
-        jr tell
 readError
         ld hl,readErrorText
 tell
@@ -191,34 +173,11 @@ inputHeader
         ld a,(window+infoId)
         cp #10
         jr nz,headerBad
-        ld a,(window+infoFree)
-        cp 16
-        jp nc,headerBad
-        ld a,(window+infoFree+1)
-        or a
-        jr z,headerBad
-        ld l,a
-        ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        ld a,(window+infoFree)
-        or l
-        ld l,a
-        ld (sourceBlocks),hl
-        ld (outputBlocks),hl
         ld hl,window
         ld (directoryAt),hl
-        jp lengthCheck
+        ret
 headerBad
         scf
-        ret
-blocksFit
-        ex de,hl
-        or a
-        sbc hl,de
-        ex de,hl
         ret
 
 readSclHeader
@@ -392,12 +351,11 @@ chosenBasic
         pop hl
         jr keepBoot
 searchBoot
-        ld hl,(directoryAt)
-        ld b,directoryFiles
+        call catalogueStart
 bootNext
-        ld a,(hl)
-        or a
-        ret z
+        call catalogueEntry
+        jr z,searchSingle
+        jr c,bootAdvance
         push hl
         push bc
         ld de,bootName
@@ -419,11 +377,83 @@ keepBoot
 skipBoot
         pop bc
         pop hl
+bootAdvance
         ld de,16
         add hl,de
         djnz bootNext
+
+; Without boot, a second BASIC entry makes the choice ambiguous. Group continuations have numeric types.
+searchSingle
+        call catalogueStart
+        ld de,0
+singleNext
+        call catalogueEntry
+        jr z,singleDone
+        jr c,singleAdvance
+        push hl
+        push de
+        ld de,8
+        add hl,de
+        ld a,(hl)
+        and #DF
+        cp "B"
+        pop de
+        pop hl
+        jr nz,singleAdvance
+        ld a,d
+        or e
+        ret nz
+        ld d,h
+        ld e,l
+singleAdvance
+        push de
+        ld de,16
+        add hl,de
+        pop de
+        djnz singleNext
+singleDone
+        ld a,d
+        or e
+        ret z
+        ex de,hl
+        jr keepBoot
+
+; HL: first entry, B: entry limit, C: zero on TRD or the SCL count.
+catalogueStart
+        ld hl,(directoryAt)
+        ld a,(sclCount)
+        ld c,a
+        or a
+        jr nz,catalogueCount
+        ld a,directoryFiles
+catalogueCount
+        ld b,a
+        ret
+
+; Entry at HL. Z: end of a TRD, CF: skip an unused or deleted entry, NZ and NC: live entry.
+catalogueEntry
+        ld a,(hl)
+        cp 2
+        jr nc,liveEntry
+        or a
+        jr nz,skipEntry
+        or c
+        ret z
+skipEntry
+        scf
+        ret
+liveEntry
         or a
         ret
+matches
+        ld a,(de)
+        cp (hl)
+        ret nz
+        inc de
+        inc hl
+        djnz matches
+        ret
+
 bootMatches
         ld a,(hl)
         cp "a"
@@ -441,56 +471,15 @@ bootChar
         djnz bootMatches
         ret
 
+; confirmReplace: Z if D's files may go. Keeps IX.
 confirmReplace
         ld a,(ramInfo+plugin.RamDiskDrive)
         add a,"A"
         ld (replaceDrive),a
         ld hl,replaceText
         ld b,replaceEnd-replaceText
-        ld de,23*256
-        ld a,plugin.FnPrint
-        call plugin.Call
-        ld a,plugin.FnKey
-        call plugin.Call
-        ld c,askDark
-askFlash                        ;line 23 bright cyan and blue on black by turns, 20 frames each, as QC's questions
-        ld a,c
-        xor askDark^askBright
-        ld c,a
-        call askColour
-        ld b,20
-keyNext
-        halt
-        push bc
-        ld a,plugin.FnKey
-        call plugin.Call
-        pop bc
-        jr nz,askKey
-        djnz keyNext
-        jr askFlash
-askKey
-        ld c,a
-        ld a,askGrey            ;answered: grey, as QC's messages
-        call askColour
-        ld a,c
-        and #DF
-        cp "Y"
-        ret z
-        cp 13
-        ret
-; askColour: line 23's attributes A. Spoils B, HL.
-askColour
-        ld hl,#5AE0
-        ld b,32
-askCell
-        ld (hl),a
-        inc l
-        djnz askCell
-        ret
-askDark         equ 1           ;blue on black
-askBright       equ #45         ;bright cyan on black
-askGrey         equ 7
-
+        jp Ask
+keyNext         equ AskKey      ;the wait for the answer
 
 finishRun
         ld a,(mountOnly)
@@ -506,6 +495,7 @@ finishRun
 startBasic
         di
         ld sp,#5FE8
+        call NeoGsSound
         ld iy,#5C3A
         im 1
         ld a,#3F
@@ -583,19 +573,55 @@ codeFits
         ld c,5
         jp romEntry
 
+; TR-DOS's prompt as after its own start: no program, the memory and the screen clear, RAMTOP the ROM's. QC's left the
+; largest programs no room there.
 toDosMenu
+        ld hl,(#5C53)           ;PROG
+        ld (#5C4B),hl           ;VARS
+        ld (hl),#80
+        inc hl
+        ld (#5C59),hl           ;E_LINE
+        ld (hl),13
+        inc hl
+        ld (hl),#80
+        inc hl
+        ld (#5C61),hl           ;WORKSP, STKBOT, STKEND
+        ld (#5C63),hl
+        ld (#5C65),hl
+        ld hl,5*256+35
+        ld (#5C09),hl           ;REPDEL, REPPER
+        ld hl,promptStart
+        ld de,bootCode
+        ld bc,promptEnd-promptStart
+        ldir
         ld hl,basicEntry
         push hl
-        ld hl,dosMenu
+        ld hl,bootCode
         push hl
         ei
+        ld bc,promptRamtop
+        jp basicClear
+
+promptStart
+        disp bootCode
+        ld hl,(#5C65)
+        ld d,h
+        ld e,l
+        inc de
+        ld bc,basicRamtop-basicStack-#5D60 ;(STKEND is past TR-DOS's variables, #5D3B, by a few bytes)
+        ld (hl),0
+        ldir
+        ld hl,dosMenu
+        push hl
         jp dosTrampoline
+        ent
+promptEnd
 
 bootStart
         disp bootCode
         ld hl,#5D3B
         ld de,#5D3C
-        ld bc,basicRamtop-#B4-#5D3B
+        ld bc,basicRamtop-basicStack-#5D3B
         ld (hl),0
         ldir
         ld hl,bootLine
@@ -625,22 +651,17 @@ bootReady
         ent
 bootEnd
 
-unknown          db "Unknown TR-DOS.",0
-busy             db "vDOS already in use.",0
-clockError       db "CMOS not available.",0
+noRamText        db "No RAM disk D.",0
 badImageText     db "Invalid TRD or SCL.",0
 tooManyFilesText db "Too many files.",0
-notEnoughText    db "Not enough memory to stage the image.",0
 readErrorText    db "Can't read the image.",0
 replaceText      db "Replace RAM disk "
 replaceDrive     db "D"
-                 db "? Yes No"
-                 ds 51-($-replaceText)," "
+                 db "?"
 replaceEnd
 tsMachine        db 0
 bootName         db "BOOT    "
 sclSign          db "SINCLAIR"
-result           db #FF
 sclInput         db 0
 sclCount         db 0
 sourceBlocks     dw 0
@@ -652,11 +673,24 @@ mountOnly        db 0
 selectedEntry    dw 0
 ramInfo          ds plugin.RamDiskSize,0
 bootDescriptor   ds 16,0
+        define ASK_SOURCE_AGAIN
+        include "../common/ask.asm"
+        include "../common/neogs-sound.asm"
         include "native.asm"
-        include "install.asm"
+        include "profrom.asm"
+        include "mounted.asm"
 imageEnd
 track           equ imageEnd
 catalogStage    equ track+trackBytes
-fileSize        equ track-plugin.At+trackBytes+160
+profBuffer      equ catalogStage
+mountedPath     equ track       ;the ROM's path, 0 after it
+mountedPathSize equ 512
+mountedLine     equ mountedPath+mountedPathSize
+mountedTold     equ mountedLine+mountedChars+1
+mountedLink     equ mountedTold+mountedChars+3
+mountedLinkSize equ 256
+mountedPanel    equ mountedLink+mountedLinkSize ;the panel's folder, ValFolder's 256 bytes
+        assert mountedPanel+256 <= catalogStage
+fileSize        equ track-plugin.At+trackBytes+512+160 ;the stack's room last
         assert fileSize <= plugin.SizeMost
         savebin "RUNDISK",plugin.At,imageEnd-plugin.At

@@ -69,6 +69,7 @@ func plugins(t *testing.T) {
 		"none/none.asm":   "",
 		"common/view.asm": "View\n        nop\n        ret\n",
 		"one/player.asm":  "",
+		"four/four.sums":  "",
 		"out/one.sld": sld(
 			"T one/one.asm 5 32775", // #8007
 			"T one/one.asm 6 32776",
@@ -82,7 +83,7 @@ func plugins(t *testing.T) {
 			"T common/view.asm 3 33025",
 			"F common/view.asm 1 33024 two.View",
 		),
-		"counts/one.cov": "package qc/plugins/one\nplugin one\n8007 1\n8020 1\n",
+		"counts/one.cov": "package qc/plugins/one\nplugin one\n8007 1\n8020 1\npiece fetch.bin\n8008 1\n",
 		"counts/two.cov": "package qc/plugins/two\noverlay 1\n8007 5\nplugin two\n8007 2\n8101 1\n8020 0\n" +
 			"plugin three\n8000 1\n",
 		"test.txt": "ok  \tqc/plugins/one\t0.10s\nok  \tqc/plugins/two\t0.20s\n",
@@ -91,8 +92,9 @@ func plugins(t *testing.T) {
 
 // The folders are the packages, their instructions from each plugin's SLD in OUT (one for each folder with its main
 // file and SLD); an included file's line counts once, run in any plugin that has it (common's line 2 by one, line 3
-// by two); the counts are the "plugin" sections alone (an overlay's and an unknown plugin's left out, a count of 0
-// none); after the total, each plugin's instructions, the included ones too. Without TESTOUT, the folders alone.
+// by two); the counts are the "plugin" sections alone (an overlay's, a piece's and an unknown plugin's left out, a
+// count of 0 none); after the total, each plugin's instructions, the included ones too. Without TESTOUT, the folders
+// alone.
 func TestPackages(t *testing.T) {
 	plugins(t)
 	code, out, errs := report("out", "counts", "test.txt")
@@ -102,7 +104,8 @@ func TestPackages(t *testing.T) {
 		"ok  \tqc/plugins/two\t0.20s\tcoverage: 100.0% of instructions (own tests: 100.0%)\n"+
 		"total\t\t\tcoverage: 80.0% of instructions (4 of 5)\n"+
 		"plugin one\t\t\tcoverage: 75.0% of instructions (3 of 4)\n"+
-		"plugin two\t\t\tcoverage: 100.0% of instructions (3 of 3)\n", out)
+		"plugin two\t\t\tcoverage: 100.0% of instructions (3 of 3)\n"+
+		"plugin four\t\t\tcoverage: not counted, it is written in C\n", out)
 
 	code, out, errs = report("out", "counts")
 	require.Equal(t, 0, code, errs)

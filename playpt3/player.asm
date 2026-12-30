@@ -11,8 +11,9 @@
 ; tables; the note table (NoteTable) is the analyzer's too.
 ; The entry points: Init starts the module at ModuleAddress (QC patches it) with the second at SecondModule for
 ; TurboSound (bits 4-5 of setup %01), initModule the ones at HL and DE: a PT3 module, or a PT2 one with setup's bit 1
-; set (pts.asm's Kind, through the view); Play plays one quark (call it 50 times a second) and Mute silences the AYs,
-; then choose the first AY (the analyzer reads it); setup: bit 0 = 1 to play without looping; at each loop point bit 7
+; set (pts.asm's Kind, through the view); Play plays one quark (call it 50 times a second) and Mute silences the AYs.
+; In TurboSound the analyzer reads the first AY. A single module uses the selected AY. Setup: bit 0 = 1 to play
+; without looping; at each loop point bit 7
 ; is set (bit 6 for the second module of TurboSound; with bit 0 the AY muted, checkLoop); CurrentPosition points to the
 ; current position in the module (the first AY's). PTSPlay works through IY (vars1+indexBias, vars2+indexBias): Init and
 ; Play disable the interrupts meanwhile (the ROM's IM 1 handler needs IY at ERR_NR) and enable them after.
@@ -35,6 +36,9 @@ enable
 Mute
         call muteAy
 firstAy
+        ld a,(IsTurboSound)
+        or a
+        ret z
         ld bc,ports.AyRegister
         ld a,#FF                ;the first AY
         out (c),a

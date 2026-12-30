@@ -20,15 +20,17 @@ TxtPut          equ plugin.Put
 
         org plugin.At
         ifdef ATM_VIEW
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,plugin.MachineAtmVideo|plugin.MachineDirectPaging,0
+qvFlags         equ plugin.FlagCovers|plugin.FlagTurbo
+        pluginHeader Size,plugin.KindView,qvFlags,plugin.MachineAtmVideo|plugin.MachineDirectPaging,0,plugin.PagesAtm
         else
         ifdef GMX_VIEW
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,plugin.MachineGmxVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers|plugin.FlagTurbo,plugin.MachineGmxVideo|plugin.MachineDirectPaging,0,4
         else
         ifdef TS_VIEW
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,plugin.MachineTsVideo|plugin.MachineDirectPaging,0
+qvFlags         equ plugin.FlagCovers|plugin.FlagTurbo
+        pluginHeader Size,plugin.KindView,qvFlags,plugin.MachineTsVideo|plugin.MachineDirectPaging,0,0
         else
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
         endif
         endif
         endif
@@ -36,15 +38,13 @@ Start
         assert Start == plugin.Entry
         ifdef WIDE_VIEW
         ifdef ATM_VIEW
-        call atmPrepare
+        call AtmFontCheck
+        jp c,notText
         else
-        ifdef TS_VIEW
-        call tsPrepare
-        else
+        ifndef TS_VIEW
         call gmxPrepare
         endif
         endif
-        jp c,notText
         endif
         ld (entryStack),sp
         ld a,plugin.ValLaunchKey
@@ -122,7 +122,12 @@ autoText
 nextText
         call isOrdinaryText
         jp z,openText
+        ifdef WIDE_VIEW
+        ld a,plugin.ReasonNotText
+        jp plugin.Exit          ;QView checks the content in the same way: QC needn't load it
+        else
         jr notText
+        endif
 detect
         call DetectText
         jp z,openText
@@ -325,10 +330,14 @@ zxTyped
         cp "_"|#20
         ret nz
         ld a,(launchKey)
-        or a
-        jr nz,zxSet
+        ld b,a
         ld a,(ix+plugin.BlockExtension+2)
         or #20
+        cp "r"
+        jp z,zxRcs
+        inc b
+        dec b
+        jr nz,zxSet
         cp "t"
         ret nz
 zxSet
@@ -337,25 +346,6 @@ zxSet
         ret
 
 
-        ifdef ATM_VIEW
-; This entry check is dead once viewing starts, so ZX0 can reuse it for history.
-; ValMachineCaps identifies the native text screen within the two families.
-atmPrepare
-        ld a,plugin.ValPages
-        call plugin.Get
-        ld a,l
-        cp atmMinPages
-        ret c
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        ret c
-        bit 0,l
-        scf
-        ret z
-        assert plugin.MachineAtmVideo == 1
-        jp AtmFontCheck
-        assert atmPrepare >= ZxCopy+2*zxHalfCopy
-        endif
 
         ifndef WIDE_VIEW
         include "../common/single-screen.asm"
@@ -374,7 +364,14 @@ aceShown        db 0            ;ACEdit's picture rows, 0 none
 ; The packed formats share this tail. ZX0 uses it with the inactive Hrust code;
 ; Hrust also uses the following inactive ZX0 history code for its saved input.
 HrustTailInput
+        ifdef GMX_VIEW
+; The small Hrust input is consumed before the GMX scroll code is generated.
+gmxCopyCode     equ HrustTailInput
+        ds 1256                 ;the generated row copier and the mouse code
+        assert gmxCopyBytes <= $-gmxCopyCode
+        else
         ds 1024
+        endif
 ZxInactiveEnd
         include "text-zx0-history.asm"
 ZxHistoryEnd
@@ -391,9 +388,49 @@ ZxHistoryEnd
         include "text-wide.asm"
         endif
         define CELL_MOUSE 1
+        else
+        define MOUSE_NEXT_LINE NextLine
         endif
         include "../common/view-mouse.asm"
+        ifndef WIDE_VIEW
+        include "../common/wait-page.asm"
+        endif
+        ifdef GMX_VIEW
+        include "../common/view-pointer-wide.asm"
+        MouseWidePointer
+        endif
+        ifdef TS_VIEW
+        define MOUSE_TEXT_PAIR
+        include "../common/view-pointer-cell.asm"
+        MouseCellShapeData
+        endif
 ZxAfterMouse
+        ifdef GMX_VIEW
+InitGmxMouse
+        ld hl,gmxMouseImage
+        ld de,GmxMouseAt
+        ld bc,GmxMouseEnd-GmxMouseAt
+        ldir
+        ret
+
+; Hrust has finished before wideOn. Its input tail has room past the generated row copier.
+GmxMouseAt      equ gmxCopyCode+gmxCopyBytes
+gmxMouseImage
+        disp GmxMouseAt
+        MouseWideData
+GmxMouseEnd
+        ent
+        assert GmxMouseEnd <= ZxInactiveEnd
+        endif
+; A typed RCS stream goes to UnZX0 for Enter and V. Packed text can reuse this entry-only code.
+zxRcs
+        ld a,b
+        or a
+        jr z,zxPicture
+        cp "v"
+        jp nz,zxSet
+zxPicture
+        jp notText
 
         align 256
         ifdef WIDE_VIEW
@@ -578,8 +615,27 @@ ZxCopy          equ detect
 ZxStack         ds 128
         assert ZxCopy+zxCopySize <= isOrdinaryText && packedInputSize == hrInputSize
 ZxStackEnd
+; Keep a minimum of single-bank history in the plugin, where slow calls preserve it.
         ifdef GMX_VIEW
-gmxCopyCode     ds gmxCopyBytes
+zxHistoryMinimum equ #110B
+        else
+        ifdef ATM_VIEW
+zxHistoryMinimum equ #175F
+        else
+        ifdef TS_VIEW
+zxHistoryMinimum equ #1AC7
+        else
+zxHistoryMinimum equ #1A20
+        endif
+        endif
+        endif
+ZxHistoryTail
+        if zxHistoryLocalSize < zxHistoryMinimum
+        ds zxHistoryMinimum-zxHistoryLocalSize
+        endif
+ZxHistoryTailEnd
+        ifdef ATM_VIEW
+StoreBuffer     ds 256
         endif
 MemoryEnd
         endmodule

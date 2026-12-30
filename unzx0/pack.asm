@@ -75,8 +75,8 @@ packNice        equ PACK_NICE   ;a copy this long ends the chunk
 hopSlots        equ 4096        ;a chain slot is indexed by position & #0FFF
 packNear2       equ 896         ;a copy of 2 from a new offset saves bits only this near (7*128)
 packSkip        equ PACK_SKIP   ;a copy this long from a new offset: no search inside it (0: always)
-DotsAt          equ screen.Line19+5*screen.PixelLine+24 ;input progress above the output progress
-streamDotsAt    equ screen.Line20+screen.PixelLine+24   ;both use cells 24..31
+DotsAt          equ screen.Line19+5*screen.PixelLine+plugin.InfoCell ;input progress above the output progress
+streamDotsAt    equ screen.Line20+screen.PixelLine+plugin.InfoCell
 
 head3Table      equ #C000       ;the three-byte hash heads in the tables page
         ifdef PACK_PLUGIN
@@ -336,6 +336,9 @@ nodeStack equ $+1
         ld (hl),a
         xor a
         ld (nodeIndex),a
+        ifdef PACK_PLUGIN
+        ld (gatherEnd),a
+        endif
         ld hl,(chunkStart)
         ld (position),hl
         if packSkip
@@ -593,23 +596,10 @@ niceInsertAll
         inc hl
 niceInsert
         ifdef PACK_PLUGIN
-        ; Positions already prepared for this batch need no second insertion.
-        ld de,(gatherAt)
-        or a
-        sbc hl,de
-        add hl,de
-        jr nc,insertAfterBatch
-        ex de,hl
-insertAfterBatch
-        ex de,hl
-        ld hl,(chunkStart)
-        or a
-        sbc hl,de
-        ld b,h
-        ld c,l
-        ex de,hl
-        endif
+        call insertUngathered
+        else
         call insertPositions
+        endif
         xor a
         ld (stateRun),a
         jp chunkLoop
@@ -688,11 +678,13 @@ longestByte
         ld a,l
         ret
 
-; near2 takes the nearest pair (near2Found) as a copy of 2 if within packNear2 (so within the window too: the window's
-; start is position less a longer window, or the file's start), the same 2 bytes.
+; near2 takes the nearest pair as a copy of 2 if within packNear2 and the file.
+; The plugin has the pair's position in DE.
 near2
         ld hl,(position)
+        ifndef PACK_PLUGIN
         ld de,(near2Found)
+        endif
         or a
         sbc hl,de               ;the offset
         ld bc,-packNear2-1
@@ -1138,8 +1130,8 @@ packPadded
         ld ix,DotsAt
         ld a,(dotsDrawn)
         ld e,a
-        ld a,#10
-        call panel.Dots         ;all 16 dots
+        ld a,panel.RowDots
+        call panel.Dots         ;all the dots
         call ringIn
         pop af                  ;(A: the length's bits 16-23)
         pop hl
@@ -2405,7 +2397,7 @@ candidatesReady
         endif
         ifdef PACK_PLUGIN
 candidateScan
-        ld a,(near2Found+1)
+        ld a,d
         or a
         call nz,near2
         pop bc
@@ -2751,8 +2743,10 @@ niceOffset
         dw 0
 pairCount
         db 0
+        ifndef PACK_PLUGIN
 near2Found
         dw 0
+        endif
 repeatFound
         dw 0
 repeatTail
@@ -2780,9 +2774,33 @@ runRest
         dw 0
         endif
 
+        ifdef PACK_PLUGIN
+; Store a literal transition with cost DE, run C and node HL.
+takeLiteral
+        ld (hl),d
+        dec h
+        ld (hl),e
+        ld h,nodeLength
+        ld (hl),1
+        inc h
+        assert kindLiteral == 0
+        ld (hl),0
+        inc h
+        ld a,(relaxLastLo)
+        ld (hl),a
+        inc h
+        ld a,(relaxLastHi)
+        ld (hl),a
+        inc h
+        ld (hl),c
+        inc h
+        ld (hl),0
+        ret
+        endif
+
 ; Fixed buffers for the chunk, path and output. The layout depends on the caller's paging and storage callbacks.
         ifdef PACK_PLUGIN
-packAhead       equ pk.BufferAt+OutSectors*256
+packAhead       equ pk.BufferAt+pk.ReadPoolSectors*256
 gammaBits       equ packAhead+#200 ;the path is linked through the nodes
         else
 packAhead       equ gammaBits-#700
@@ -2903,6 +2921,8 @@ rotateCycles    db 0
 
 ; Calculate the gamma code costs and clear the hash heads before any output.
 initTables
+        ld a,1
+        ld (batchSize),a
         packInitTables
         ret
 
@@ -2923,19 +2943,19 @@ searchBatch
 lastNode equ $+1
         cp 0
         ret z
-        and BatchNodes-1
+gatherEnd equ $+1
+        cp 0
         call z,gatherBatch
 batchRead equ $+1
-        ld hl,packTemp
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        inc hl
-        ld (near2Found),de
-        ld b,h
-        ld c,l
-        ld de,BatchStride-2
-        add hl,de
+        ld bc,packTemp
+        ld a,(bc)
+        inc c
+        ld e,a
+        ld a,(bc)
+        inc c
+        ld d,a
+        ld hl,BatchStride-2
+        add hl,bc
         ld (batchRead),hl
 searchSkips equ $+1
         ld a,0
@@ -2943,26 +2963,33 @@ searchSkips equ $+1
         ret nz
         push bc
         ld a,(nodeIndex)
-        ld e,a
-        ld d,0
+        ld c,a
+        ld b,0
         ld hl,packAhead+2
-        add hl,de
+        add hl,bc
         ld a,(hl)
         ld (searchByte),a
         jp candidateScan
 
 gatherBatch
-        ld a,(nodeIndex)
         ld (gatherNode),a
         ld b,a
+        cp 16                   ;sixteen consecutive nodes consumed
+        jr nz,batchSizeKnown
+        ld a,BatchNodes
+        ld (batchSize),a
+batchSizeKnown
+batchSize equ $+1
+        ld c,1
         ld a,(lastNode)
         sub b
-        cp BatchNodes
+        cp c
         jr c,batchShort
-        ld a,BatchNodes
+        ld a,c
 batchShort
         add a,b
         ld (gatherEnd),a
+        ld (checkGatherEnd),a
         ld ix,(position)
         ld hl,packTemp
         ld (batchRead),hl
@@ -2973,7 +3000,7 @@ batchNext
         inc ix
         ld hl,gatherNode
         inc (hl)
-gatherEnd equ $+1
+checkGatherEnd equ $+1
         ld a,0
         cp (hl)
         jr z,batchDone
@@ -2991,27 +3018,6 @@ gatherAt        dw 0
 gatherSlot      dw 0
 extendPiece     dw 0
 runRest         dw 0
-; Store a literal transition with cost DE, run C and node HL.
-takeLiteral
-        ld (hl),d
-        dec h
-        ld (hl),e
-        ld h,nodeLength
-        ld (hl),1
-        inc h
-        assert kindLiteral == 0
-        ld (hl),0
-        inc h
-        ld a,(relaxLastLo)
-        ld (hl),a
-        inc h
-        ld a,(relaxLastHi)
-        ld (hl),a
-        inc h
-        ld (hl),c
-        inc h
-        ld (hl),0
-        ret
         endmodule
 
         endm
@@ -3020,6 +3026,28 @@ takeLiteral
         ifdef PACK_PLUGIN
         macro packWorkTail
         module zx0
+insertUngathered
+        ; A long copy ends the chunk. Gather one node at a time until the
+        ; next chunk shows that consecutive nodes are useful again.
+        ld a,1
+        ld (batchSize),a
+        ; Positions already prepared for this batch need no second insertion.
+        ld de,(gatherAt)
+        or a
+        sbc hl,de
+        add hl,de
+        jr nc,insertAfterBatch
+        ex de,hl
+insertAfterBatch
+        ex de,hl
+        ld hl,(chunkStart)
+        or a
+        sbc hl,de
+        ld b,h
+        ld c,l
+        ex de,hl
+        jp insertPositions
+
 ; Rebase the position in each pair record, keeping the tag in place.
 shiftPairs
         ld a,(hl)

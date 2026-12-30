@@ -3,24 +3,18 @@ nativeFit
         ld hl,(outputBlocks)
         ld a,(sclInput)
         or a
-        ld de,16
         jr z,nativeTrdFit
+        ld de,16
         add hl,de
         jr nativeUsed
 nativeTrdFit
-        push hl
-        ld de,(window+infoLeft)
-        add hl,de
-        ld a,l
-        and 15
-        pop hl
-        scf
-        ret nz
+        call trdUsed
+        ret c
 nativeUsed
-        ld (nativeUsedBlocks),hl
         dec hl
         ld a,h
         inc a
+        jr z,nativeTooLarge
         ld hl,ramInfo+plugin.RamDiskLimit
         cp (hl)
         jr c,nativeFloor
@@ -49,6 +43,102 @@ nativeTooLarge
         scf
         ret
 
+; A usable first free sector bounds the copy. Otherwise take all sectors in the file.
+trdUsed
+        ld l,(ix+plugin.BlockLength+1)
+        ld h,(ix+plugin.BlockLength+2)
+        ld (trdBlocks),hl
+        ld a,(window+infoFree)
+        cp 16
+        jr nc,trdFull
+        ld a,(window+infoFree+1)
+        or a
+        jr z,trdFull
+        ld l,a
+        ld h,0
+        dup 4
+        add hl,hl
+        edup
+        ld a,(window+infoFree)
+        or l
+        ld l,a
+        ld de,(trdBlocks)
+        call blocksFit
+        jr c,trdFull
+        ld (outputBlocks),hl
+        call trdFilesFit
+        jr c,trdFull
+        ld hl,(outputBlocks)
+        ld de,(window+infoLeft)
+        add hl,de
+        ld a,l
+        and 15
+        ld hl,(outputBlocks)
+        ret z
+        scf
+        ret
+trdFull
+        ld hl,16
+        ld de,(trdBlocks)
+        call blocksFit
+        ret c
+        ex de,hl
+        ld (outputBlocks),hl
+        ret
+
+; CF if a live file ends after the first free sector but within the image.
+trdFilesFit
+        ld hl,window
+        ld b,directoryFiles
+trdNext
+        ld a,(hl)
+        or a
+        ret z
+        cp 2
+        jr c,trdSkip
+        push bc
+        push hl
+        ld bc,13
+        add hl,bc
+        ld e,(hl)               ;sector count
+        ld d,0
+        inc hl
+        ld c,(hl)               ;start sector
+        inc hl
+        ld l,(hl)               ;start track
+        ld h,0
+        dup 4
+        add hl,hl
+        edup
+        add hl,bc
+        add hl,de
+        ld de,(trdBlocks)
+        call blocksFit
+        jr c,trdSeparator
+        ld de,(outputBlocks)
+        call blocksFit
+        jr trdChecked
+trdSeparator
+        or a
+trdChecked
+        pop hl
+        pop bc
+        ret c
+trdSkip
+        ld de,16
+        add hl,de
+        djnz trdNext
+        ret
+
+; CF if HL exceeds DE, keeping both.
+blocksFit
+        ld a,d
+        cp h
+        ret nz
+        ld a,e
+        cp l
+        ret
+
 nativeHasFiles
         di
         ld a,(ramInfo+plugin.RamDiskBanks)
@@ -71,15 +161,26 @@ writeNative
         ld de,track
         ld bc,trackBytes
         ldir
+        ld hl,(outputBlocks)
+        call sectorTrack
+        ld (track+infoFree),hl   ;match the copied extent for RAM disk detection
 nativeCatalogue
-        ld a,(result)
-        or a
-        jr z,nativePrepare
         call nativeHasFiles
         ei
         jr z,nativePrepare
         call confirmReplace
         jp nz,cancel
+        call LoadingAgain
+        ; Reopen the source after the confirmation before changing D.
+        ld hl,0
+        ld bc,1
+        ld d,0
+        ld a,plugin.FnRead
+        call plugin.Call
+        jp c,readError
+        ld a,plugin.FnCloseRead
+        call plugin.Call
+        jp c,readError
 nativePrepare
         ld a,(nativeTracks)
         ld hl,ramInfo+plugin.RamDiskTracks
@@ -107,9 +208,6 @@ nativePayload
 nativeClear
         ; An existing disk keeps an empty catalogue if the read is interrupted.
         ; The new vDOS is published only once the whole image is ready.
-        ld a,(result)
-        or a
-        jr z,nativeRead
         di
         ld a,(ramInfo+plugin.RamDiskBanks)
         call diskPageIn
@@ -128,6 +226,9 @@ nativeClear
         call plugin.PageIn
         ei
 nativeRead
+        ld a,(nativePayloadBlocks+1)
+        cp 2                    ;from 128K up the copy takes a second or more at 3.5 MHz
+        call nc,RunLoading
         ld hl,(nativePayloadOffset)
         ld bc,(nativePayloadBlocks)
         ld a,b
@@ -159,15 +260,6 @@ nativeDone
         ld (window+infoLeft),hl
         ld a,#16
         ld (window+infoType),a
-        ld a,(tsMachine)
-        or a
-        jr z,nativePublished
-        ld a,(result)
-        or a
-        jr nz,nativePublished
-        call makeDisk
-        call publish
-nativePublished
         call ersImageName
         xor a
         call plugin.PageIn
@@ -250,7 +342,7 @@ diskPageIn
         ret
 
 breakText           db "Break.",0
-nativeUsedBlocks    dw 0
+trdBlocks           dw 0
 nativeTracks        db 0
 nativeLimit         dw 0
 nativePayloadOffset dw 0

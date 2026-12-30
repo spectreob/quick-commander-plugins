@@ -56,7 +56,7 @@ pt2Patterns     equ 99
 pt2List         equ 131
 
         org plugin.At
-        pluginHeader Size,plugin.KindDetect,0,0,0
+        pluginHeader Size,plugin.KindDetect,0,0,0,0
 Start
         assert Start == plugin.Entry
         ld (blockAt),ix

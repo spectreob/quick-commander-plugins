@@ -16,6 +16,7 @@
 ; Build: just build in the plugins' folder, or sjasmplus viewmc/viewmc.asm (writes the file VIEWMC).
         device ZXSPECTRUM128
         include "../plugin.asm"
+        include "../common/picture-speed.inc"
         module mlt
 
 ScreenAttrs     equ #5800
@@ -25,7 +26,7 @@ FileSize        equ 12288
 StackRoom       equ 64          ;our calls and the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockLength+2) ;its length alone (12288: a link of an extension may send another file)
@@ -74,12 +75,25 @@ screenOrder
         call slideshow.Start
         call slideshow.Once
         call nz,swapIcon
+        call ExactSpeed
 framesOn
         call ExactOn
+        ld hl,waitUnpaged
+        ld de,ExactFrame
+        jr nz,waitSet           ;the exact display needs its interrupt table in the window
+        ld hl,slideshow.WaitPageIn
+        ld de,slideshow.WaitPageOut
+waitSet
+        ld (waitBefore),hl
+        ld (waitAfter),de
+waitNext
+waitBefore equ $+1
+        call waitUnpaged
 waitFrame
         ei
         halt
-        call ExactFrame
+waitAfter equ $+1
+        call ExactFrame          ;the exact display starts at the same time after HALT
         call slideshow.RawKey
         jr z,noKey
         push af
@@ -92,10 +106,12 @@ waitFrame
         jr framesOn
 noKey
         call slideshow.Expired
-        jr nc,waitFrame
+        jr nc,waitNext
         call ExactOff
         ld a,13
         jp slideshow.ExitKey
+waitUnpaged
+        ret
 notMine
         ld a,plugin.ReasonNotMine
         jp plugin.Exit

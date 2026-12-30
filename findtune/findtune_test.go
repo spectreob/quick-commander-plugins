@@ -286,10 +286,10 @@ func scl(image []byte, name string) []byte {
 
 // Play the optional PrObA_10.m (PT3) and MINIRAVE.M (PT2) modules as type m files.
 func TestMuzTypeM(tt *testing.T) {
-	t := testkit.New(tt)
-	proba := t.Read(testkit.Folder("..", "src", "plugins", "testdata", "PrObA_10.m"))
+	fixtures := fixtureDir(tt, "PLUGINS_FIXTURES")
+	proba := readFixture(tt, fixtures, "PrObA_10.m")
 	found(tt, "PROBA_10.M", proba, 0, "PT3", len(proba), "PrObA_10.m")
-	minirave := scl(t.Read(testkit.Folder("..", "testkit", "testdata", "files.scl")), "MINIRAVEM")
+	minirave := scl(readFixture(tt, fixtures, "files.scl"), "MINIRAVEM")
 	require.NotNil(tt, minirave, "MINIRAVE.M in files.scl")
 	h := detected(tt, "MINIRAVE.M", minirave)
 	require.Equal(tt, testkit.ReasonAs, h.Reason)
@@ -392,8 +392,7 @@ func TestMuzCodeStartPt3Priority(tt *testing.T) {
 
 // Even if the detector's header check matches, the STC player must find every pattern used by the positions.
 func TestMuzRejectsSt3(tt *testing.T) {
-	t := testkit.New(tt)
-	module := t.Read(filepath.Join(musicBase(), "ZX-Art formats/ST3/Stever_-_Cosmozone2_(1995).st3"))
+	module := readFixture(tt, fixtureDir(tt, "PLUGINS_MUSIC"), "ZX-Art formats/ST3/Stever_-_Cosmozone2_(1995).st3")
 	h := detected(tt, "TUNE.M", module)
 	assert.Equal(tt, testkit.ReasonNotMine, h.Reason)
 	assert.Equal(tt, module, h.M.RAM[0][:len(module)])
@@ -494,21 +493,30 @@ func TestMuzSqtPair(tt *testing.T) {
 	assert.Zero(tt, reads(paged))
 }
 
-// musicBase locates the sample collection from PLUGINS_MUSIC or the Music folder beside the repository.
-func musicBase() string {
-	if d := os.Getenv("PLUGINS_MUSIC"); d != "" {
-		return d
+func fixtureDir(tt *testing.T, variable string) string {
+	tt.Helper()
+	dir := os.Getenv(variable)
+	if dir == "" {
+		tt.Skipf("set %s to the directory of optional fixtures", variable)
 	}
-	return testkit.Folder("..", "..", "Music")
+	return dir
+}
+
+func readFixture(tt *testing.T, dir, name string) []byte {
+	tt.Helper()
+	path := filepath.Join(dir, name)
+	data, err := os.ReadFile(path)
+	require.NoError(tt, err, path)
+	return data
 }
 
 // Modules of the music base in code: the short one at #C000, the long one left to QC.
 func TestMuzBase(tt *testing.T) {
-	t := testkit.New(tt)
-	long := t.Read(filepath.Join(musicBase(), "Tests/KUVO_-_Freedom_is_nothing_(6ch)_(2022).pt3"))
+	music := fixtureDir(tt, "PLUGINS_MUSIC")
+	long := readFixture(tt, music, "Tests/KUVO_-_Freedom_is_nothing_(6ch)_(2022).pt3")
 	h := detected(tt, "GAME.C", glued(0x345, long, 0x100))
 	assert.Equal(tt, testkit.ReasonNotMine, h.Reason)
-	short := t.Read(filepath.Join(musicBase(), "ZX-Art formats/PT2/Jaan_-_Back_2_Reality_(1997).pt2"))
+	short := readFixture(tt, music, "ZX-Art formats/PT2/Jaan_-_Back_2_Reality_(1997).pt2")
 	found(tt, "GAME.C", glued(0x345, short, 0x100), 0x345, "PT2", len(short), "PT2 in a code file")
 }
 

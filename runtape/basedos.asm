@@ -40,10 +40,14 @@ bridgeInstall
         ld (window+#0B67),hl
         xor a
         ld (window+#0B69),a
+        ld hl,#8ECD             ;INKEY$ reads the ULA alone too: CALL #028E, as in the plain ROM
+        ld (window+#2646),hl
+        ld a,#02
+        ld (window+#2648),a
         ret
 
 dosImage equ $
-        disp #3900
+        disp #3901              ;#38FF, #3900 and #39FF, #3A00 stay #FF: IM 2 vectors by I = #38 and #39
 Dos13
         push bc
         ld bc,#3D13
@@ -117,6 +121,8 @@ backTargetKnown
         jp (hl)
 
 bridgeStart
+bridgeOpen
+        ds 4                    ;BaseConf: its paging ports open for the call (putPorts)
         ld bc,win0
 bridgeRom equ $+1
         ld a,rom48Real
@@ -138,6 +144,8 @@ bridgePort equ $+1
 bridgePage equ $+1
         ld a,0
         out (c),a
+bridgeClose
+        ds 4                    ;BaseConf: closed again
         pop bc
         pop af
         jp bridgeBack
@@ -180,5 +188,5 @@ quoteGlyph ds 8
 otherGlyphs ds 16
 dosImageSize equ $-Dos13
 dosOffset equ dosImage-Dos13
-        assert $ <= tr.tsTape.romRoom
+        assert $ <= #39FF
         ent

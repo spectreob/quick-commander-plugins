@@ -172,7 +172,15 @@ func TestPsgReadMutes(tt *testing.T) {
 func TestPsgRejectionAndExit(tt *testing.T) {
 	badRate := psgFile(0xFF)
 	badRate[4], badRate[5] = 10, 60
-	for _, file := range [][]byte{nil, []byte("PSG"), []byte("PSG\x1A\x00"), psgFile(0), badRate} {
+	for _, file := range [][]byte{{'P'}, []byte("PSG"), []byte("PSG\x1A"), []byte("PSG\x1A\x00"), psgFile()} {
+		h := start(tt, file, false)
+		require.NoError(tt, h.Run(10))
+		assert.Equal(tt, testkit.ReasonError, h.Reason)
+		assert.Equal(tt, "Incomplete file.", h.ErrorText)
+		assert.Empty(tt, h.M.AY[0].Writes)
+		assert.Empty(tt, h.Broken)
+	}
+	for _, file := range [][]byte{psgFile(0), badRate, []byte("JUNK FILE")} {
 		h := start(tt, file, false)
 		require.NoError(tt, h.Run(10))
 		assert.Equal(tt, testkit.ReasonNotMine, h.Reason)

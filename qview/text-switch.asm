@@ -18,6 +18,13 @@ keepTextInput
         ld a,plugin.ValView
         call plugin.Get
         jr c,reopenText
+        ifdef LATE_VIEW
+        ld de,(LateView)
+        dec d
+        jr nz,viewSettingRead
+        ex de,hl                ;changed in this view, not put yet
+viewSettingRead
+        endif
         ld a,l
         ld (textModes),a
         xor a

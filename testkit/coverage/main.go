@@ -17,6 +17,7 @@
 //	?   	qc/plugins/common	[no test files]	coverage: 88.0% of instructions
 //	total			coverage: 90.2% of instructions (5123 of 5679)
 //	plugin fls			coverage: 93.4% of instructions (1102 of 1180)
+//	plugin snake			coverage: not counted, it is written in C
 //
 // A file several plugins include counts once, its line run in any of them. With -lines (playfls, or qc/plugins/playfls), the
 // coverage of each procedure of the folder, and after a procedure run in part, its lines not run:
@@ -91,6 +92,7 @@ type coverage struct {
 	pkgs    map[string][]int          // the instructions of each folder (indices in ins), by import path
 	plugins map[string]map[uint16]int // each plugin's instruction at an address
 	units   []unit                    // each plugin's instructions
+	inC     []string                  // the kit's plugins in C, which have no SLD
 	labels  []label                   // the labels of all the plugins
 	all     []bool                    // the instructions run by all the tests
 	own     map[string][]bool         // by the test package
@@ -142,6 +144,9 @@ func load(out, counts string) (*coverage, error) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(name, name+".asm")); err != nil {
+			if _, err := os.Stat(filepath.Join(name, name+".sums")); err == nil {
+				c.inC = append(c.inC, name)
+			}
 			continue
 		}
 		ins, labels, err := readSLD(filepath.Join(out, name+".sld"))
@@ -241,7 +246,7 @@ func readSLD(path string) ([]placed, []label, error) {
 }
 
 // readCounts reads a file of counts (testkit/cover.go's): the test package's import path and the addresses each
-// plugin ran (the sections "plugin FOLDER"; the others, QC's own code's, left out).
+// plugin ran (the sections "plugin FOLDER"; the others, QC's own code's, "overlay N" and "piece FILE", left out).
 func readCounts(path string) (pkg string, plugins map[string][]uint16, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -266,7 +271,7 @@ func readCounts(path string) (pkg string, plugins map[string][]uint16, err error
 			plugin = name
 			continue
 		}
-		if strings.HasPrefix(text, "overlay ") {
+		if strings.HasPrefix(text, "overlay ") || strings.HasPrefix(text, "piece ") {
 			plugin = ""
 			continue
 		}
@@ -357,6 +362,9 @@ func (c *coverage) packages(w io.Writer, testOut string) error {
 		n := ran(u.ins, c.all)
 		fmt.Fprintf(w, "%s\t\t\tcoverage: %s of instructions (%d of %d)\n", u.name, percent(n, len(u.ins)), n,
 			len(u.ins))
+	}
+	for _, name := range c.inC {
+		fmt.Fprintf(w, "plugin %s\t\t\tcoverage: not counted, it is written in C\n", name)
 	}
 	return nil
 }

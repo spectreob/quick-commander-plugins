@@ -99,7 +99,7 @@ drawRow
         jr nz,scalePosition
         ld a,c
         cp 63
-        ld a,57
+        ld a,PositionSteps+1
         jr z,drawFraction       ;last row of the last order: the right edge
 scalePosition
         add hl,hl
@@ -115,8 +115,7 @@ scalePosition
         ld e,l
         add hl,hl
         add hl,hl
-        add hl,hl
-        sbc hl,de               ;7 * (order*64+row), at most 57337
+        add hl,de               ;5 * (order*64+row), at most 40955
         ex de,hl
         ld a,(positionLength)
         ld l,a
@@ -124,7 +123,8 @@ scalePosition
         add hl,hl
         add hl,hl
         add hl,hl
-        ex de,hl                ;divide by length*8, 56 pixels over the whole order
+        ex de,hl                ;divide by length*8, PositionSteps pixels over all the orders
+        assert PositionSteps == 5*8
         xor a
 positionFraction
         sbc hl,de

@@ -6,7 +6,7 @@
         module zasm
 
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,0,0,0
+        pluginHeader Size,plugin.KindConvert,0,0,0,0
 Start
         call IdentifyZasm
         jp nc,ListingNotMine

@@ -6,7 +6,6 @@
 ; from #80 its colours) mapped at #C000 for a row, restoring the previous page after drawing.
 
 tsTextPage      equ #F6
-QuestionBorder  equ 0           ;QC's question on QC's own screen: its black
 tsFontPage      equ tsTextPage^1
 tsPagePort      equ #13AF
 tsVConfig       equ #00AF
@@ -17,26 +16,19 @@ TextColour      equ #17         ;TS-Conf's colours, the paper in the high nibble
 BarColour       equ #60         ;black on yellow
 CursorFlip      equ #77         ;the ink and the paper swapped (QViewTS's pointer's)
 
-; screenPrepare: CF unless TS-Conf's video modes (ValMachineCaps' MachineTsVideo).
+; screenPrepare: CF 0.
 screenPrepare
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        ret c
-        bit 4,l
-        scf
-        ret z
-        assert plugin.MachineTsVideo == 16
         or a
         ret
 
 ; screenOn: the font in its page (a character's 8 lines together), the text page shown
 ; in the text mode from its first row.
 screenOn
-        ld a,(tsShown)
-        or a
-        ret nz
-        inc a
-        ld (tsShown),a
+        ld hl,tsShown
+        ld a,(hl)
+        ld (hl),1
+        dec a
+        ret z
         ld a,tsFontPage
         call tsMap
         ld de,#C000
@@ -54,6 +46,7 @@ tsFontRaster
         inc c
         jr nz,tsFontGlyph
         call tsRestorePage
+        halt                    ;the text's first row from the frame's start
         ld bc,tsVPage
         ld a,tsTextPage
         out (c),a
@@ -65,6 +58,13 @@ tsFontRaster
         ld b,high tsVConfig
         ld a,tsTextMode
         out (c),a
+        ret
+
+; screenCover: before QC writes the file. QC leaves the text mode on and takes it off itself for a question on a disk
+; error. screenOn comes after the write.
+screenCover
+        ld a,2
+        ld (tsShown),a
         ret
 
 ; screenOff: the Spectrum's screen with QC's panels.
@@ -183,7 +183,7 @@ tsMap
         out (c),a
         ret
 
-tsShown         db 0
+tsShown         db 0            ;1 the text mode on, 2 QC may have taken it off (screenCover)
 tsSavedPage     db 0
 
         include "../qviewgmx/font.asm"

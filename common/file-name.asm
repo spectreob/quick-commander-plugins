@@ -11,12 +11,11 @@ FileName
         ld a,plugin.ValLongName
         call plugin.Get
         pop ix
-        jr c,shortName          ;an earlier QC's: none such
         ld a,l                  ;(255 at most: the buffer's 256 bytes with the 0)
         ld b,a
         or a
         ret nz
-shortName                       ;the block's name and extension, the spaces left out
+ShortName                       ;the block's name and extension, the spaces left out (IX, out as FileName's)
         ld de,NameText
         push ix
         pop hl

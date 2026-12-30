@@ -184,33 +184,11 @@ atmRestoreOriginalScratch
         call AtmAttrPage
         jp atmScratchWrite
 
-atmSaveProgram
-        call AtmCharPage
-        call atmScratchRead
-        ld de,#C000
-        ld l,atmBackup
-        call atmScratchSave
-        call AtmAttrPage
-        call atmScratchRead
-        ld de,#D000
-        ld l,atmBackup
 atmScratchSave
         call atmSetPage
         ld hl,AtmParked
         ld bc,atmScratchSize
         ldir
-        jp AtmBackPage
-atmRestoreProgram
-        ld hl,#C000
-        ld a,atmBackup
-        call atmSavedRead
-        call AtmCharPage
-        call atmScratchWrite
-        ld hl,#D000
-        ld a,atmBackup
-        call atmSavedRead
-        call AtmAttrPage
-        call atmScratchWrite
         jp AtmBackPage
 atmSavedRead
         push hl

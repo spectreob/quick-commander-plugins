@@ -124,9 +124,9 @@ func TestKitTextViewerMenuDescriptions(tt *testing.T) {
 	rules := string(testkit.Plugin(tt, "MENU.INI"))
 	for _, row := range []string{
 		"QView|V*,^V*,H*;Quick Viewer: text and hex dump",
-		"QViewATM#VATM|V*,^V*,H*;Quick Viewer 80x25",
-		"QViewTS#VTS|V*,^V*,H*;Quick Viewer 80x25",
-		"QViewGMX#VGMX|V*,^V*,H*;Quick Viewer 80x25",
+		"QViewATM#ATM|V*,^V*,H*;Quick Viewer 80x25",
+		"QViewTS#ETS|V*,^V*,H*;Quick Viewer 80x25",
+		"QViewGMX#GMX|V*,^V*,H*;Quick Viewer 80x25",
 	} {
 		require.Contains(tt, rules, row+"\r\n")
 	}

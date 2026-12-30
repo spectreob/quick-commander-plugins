@@ -21,12 +21,7 @@ const silenceFrames = 250
 func TestPsgCorpus(tt *testing.T) {
 	root := os.Getenv("PLUGINS_MUSIC")
 	if root == "" {
-		root = testkit.Folder("..", "..", "Music")
-	}
-	if _, err := os.Stat(root); os.IsNotExist(err) {
-		tt.Skip("the music base is unavailable")
-	} else {
-		require.NoError(tt, err)
+		tt.Skip("set PLUGINS_MUSIC to the directory of music samples")
 	}
 	seen := map[[32]byte]bool{}
 	total := 0

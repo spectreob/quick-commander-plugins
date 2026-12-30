@@ -11,12 +11,13 @@ import (
 	"qc/plugins/testkit"
 )
 
-// the analyzer's place: the 16 pixel rows of lines 19 and 20, columns 24..31 (analyzerCell), its bars from x 194
-// (barsShown of them: x 192 and 193 a gap from the scroll box's side at 191, as the right panel's bands); bottom is
+// the analyzer's place: the 16 pixel rows of lines 19 and 20, cells 26..31 (analyzerCell), its bars from x 210
+// (barsShown of them: x 208 and 209 a gap from the scroll box, as the info panel's text); bottom is
 // its last row
 const (
-	analyzerCell        = 24
-	barsShown           = 31
+	analyzerCell        = 26
+	barsShown           = 23
+	barNotes            = 4 // a bar's notes; the top one has the rest too
 	analyzerTop, bottom = 152, 167
 	positionRow         = 169 // the position bar: line 21's pixel row 1
 )
@@ -41,7 +42,7 @@ func (p *player) frame() {
 // bar is a bar of the analyzer: its height, peak and peak time.
 func (p *player) bar(n int) [3]byte { return [3]byte(p.m.Bytes(sym(p.t, "Bars")+uint16(4*n), 3)) }
 
-// column returns the rows above the bottom (0..15) where bar n (2 pixels wide at x 194+2n, 4 bars a byte from
+// column returns the rows above the bottom (0..15) where bar n (2 pixels wide at x 210+2n, 4 bars a byte from
 // analyzerCell, the first byte's two left pixels the gap) is drawn; it fails the test if the bar's two pixels differ.
 func (p *player) column(n int) (rows []int) {
 	mask := byte(0xC0) >> (2 * ((n + 1) % 4))
@@ -57,7 +58,7 @@ func (p *player) column(n int) (rows []int) {
 	return rows
 }
 
-// drawn returns the bars that have pixels; it fails the test if the gap before the first (x 192, 193) has one.
+// drawn returns the bars that have pixels; it fails the test if the gap before the first (x 208, 209) has one.
 func (p *player) drawn() (out []int) {
 	for n := range barsShown {
 		if len(p.column(n)) > 0 {
@@ -77,7 +78,7 @@ func (p *player) analyzed() []byte {
 	return append(p.m.Bytes(sym(p.t, "analyzerTones"), 6), p.m.Bytes(sym(p.t, "analyzerVolumes"), 3)...)
 }
 
-// Play one quark before sampling the AY tones and volumes. Each sounding channel gets a bar at note/3
+// Play one quark before sampling the AY tones and volumes. Each sounding channel gets a bar at note/4
 // with height volume-1 and a peak two pixels above it. Hold the peak for 15 frames. The bar falls a pixel
 // per frame, then the peak falls a pixel every peak/4 frames.
 func TestAnalyzerBars(tt *testing.T) {
@@ -86,19 +87,19 @@ func TestAnalyzerBars(tt *testing.T) {
 	p := newAnalyzer(t, s.bytes(), 0)
 	p.frame()
 	assert.Equal(t, append(p.regs[0:6:6], p.regs[8:11]...), p.analyzed(), "the AY's tones and volumes")
-	assert.Equal(t, [3]byte{13, 16, 14}, p.bar(12))
-	assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15}, p.column(12))
-	assert.Equal(t, []int{12}, p.drawn())
+	assert.Equal(t, [3]byte{13, 16, 14}, p.bar(9))
+	assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15}, p.column(9))
+	assert.Equal(t, []int{9}, p.drawn())
 	for range 13 {
 		p.frame() // A is silent from the second frame
 	}
-	assert.Equal(t, []int{0, 15}, p.column(12), "frame 14")
+	assert.Equal(t, []int{0, 15}, p.column(9), "frame 14")
 	p.frame()
-	assert.Equal(t, [3]byte{0, 15, 4}, p.bar(12), "frame 15: the peak falls")
-	assert.Equal(t, []int{15}, p.column(12), "frame 15")
+	assert.Equal(t, [3]byte{0, 15, 4}, p.bar(9), "frame 15: the peak falls")
+	assert.Equal(t, []int{15}, p.column(9), "frame 15")
 	p.frame()
-	assert.Equal(t, [3]byte{0, 15, 3}, p.bar(12), "frame 16")
-	assert.Equal(t, []int{14}, p.column(12), "frame 16")
+	assert.Equal(t, [3]byte{0, 15, 3}, p.bar(9), "frame 16")
+	assert.Equal(t, []int{14}, p.column(9), "frame 16")
 }
 
 func TestAnalyzerLoudestAcrossAYs(tt *testing.T) {
@@ -114,11 +115,11 @@ func TestAnalyzerLoudestAcrossAYs(tt *testing.T) {
 		}
 		p.regs[8], p.regs[9], p.second.regs[10] = volumes[0], volumes[1], volumes[2]
 		call(t, p.m, "drawAnalyzer")
-		assert.Equal(t, [3]byte{13, 16, 14}, p.bar(12), "volumes %v", volumes)
-		assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15}, p.column(12))
+		assert.Equal(t, [3]byte{13, 16, 14}, p.bar(9), "volumes %v", volumes)
+		assert.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15}, p.column(9))
 		p.regs[8], p.regs[9], p.second.regs[10] = 0, 0, 0
 		call(t, p.m, "drawAnalyzer")
-		assert.Equal(t, [3]byte{12, 16, 13}, p.bar(12), "one step after drawing a silent frame")
+		assert.Equal(t, [3]byte{12, 16, 13}, p.bar(9), "one step after drawing a silent frame")
 	}
 }
 
@@ -129,24 +130,23 @@ func TestLowPeakFalls(tt *testing.T) {
 	s.samples[2] = sample{0, []line{plain(2)}}
 	p := newAnalyzer(t, s.bytes(), 0)
 	p.frame()
-	assert.Equal(t, [3]byte{0, 3, 14}, p.bar(12))
-	assert.Equal(t, []int{0, 2}, p.column(12), "frame 1: the bar and the peak")
+	assert.Equal(t, [3]byte{0, 3, 14}, p.bar(9))
+	assert.Equal(t, []int{0, 2}, p.column(9), "frame 1: the bar and the peak")
 	for range 13 {
 		p.frame()
 	}
 	var columns [][]int
 	for range 4 {
 		p.frame()
-		columns = append(columns, p.column(12))
+		columns = append(columns, p.column(9))
 	}
 	assert.Equal(t, [][]int{{2}, {1}, {0}, nil}, columns, "frames 15..18")
-	assert.Equal(t, [3]byte{0, 0, 1}, p.bar(12))
+	assert.Equal(t, [3]byte{0, 0, 1}, p.bar(9))
 }
 
-// calcAnalyzer puts each channel with a volume above 1 on its bar (the tone's note/3: 0 above C-1's tone, 30 below
-// F-8's, bar 31's notes A-8..B-8 on bar 30: barsShown bars drawn; any envelope bit and the tone's bits above the
-// AY's 12 ignored) at height volume-1; a peak below the height moves 2 above it for 15 frames, a higher one stays.
-// Bar 31 is left alone.
+// calcAnalyzer puts each channel with a volume above 1 on its bar (the tone's note/4: 0 above C-1's tone, 22 from
+// E-8 on, barsShown bars; any envelope bit and the tone's bits above the AY's 12 ignored) at height volume-1; a peak
+// below the height moves 2 above it for 15 frames, a higher one stays.
 func TestCalcAnalyzer(tt *testing.T) {
 	t := testkit.New(tt)
 	p := newAnalyzer(t, newModule(hold, endTrack).bytes(), 0)
@@ -158,42 +158,40 @@ func TestCalcAnalyzer(tt *testing.T) {
 		}
 		call(t, p.m, "calcAnalyzer")
 	}
-	p.m.Load(bars+4*13, []byte{0, 20, 7})
+	p.m.Load(bars+4*10, []byte{0, 20, 7})
 	calc([3][2]int{{st[40], 15}, {st[95], 0x1F}, {0xFFF, 1}})
-	assert.Equal(t, [][3]byte{{0, 0, 0}, {14, 20, 7}, {14, 16, 15}, {0, 0, 0}},
-		[][3]byte{p.bar(0), p.bar(13), p.bar(barsShown - 1), p.bar(31)})
+	assert.Equal(t, [][3]byte{{0, 0, 0}, {14, 20, 7}, {14, 16, 15}},
+		[][3]byte{p.bar(0), p.bar(10), p.bar(barsShown - 1)})
 	calc([3][2]int{{st[0], 0}, {1, 3}, {0xFFF, 2}})
-	assert.Equal(t, [][3]byte{{1, 3, 15}, {14, 20, 7}, {14, 16, 15}, {0, 0, 0}},
-		[][3]byte{p.bar(0), p.bar(13), p.bar(barsShown - 1), p.bar(31)})
+	assert.Equal(t, [][3]byte{{1, 3, 15}, {14, 20, 7}, {14, 16, 15}},
+		[][3]byte{p.bar(0), p.bar(10), p.bar(barsShown - 1)})
 	calc([3][2]int{{st[40] | 0x7000, 15}, {0, 0}, {0, 0}}) // the bits a YM2149 reads back (PTSPlay's PT2: #70BD)
-	assert.Equal(t, byte(14), p.bar(13)[0], "the AY's 12 bits")
+	assert.Equal(t, byte(14), p.bar(10)[0], "the AY's 12 bits")
 }
 
-// Each tone's bar is the first bar g whose last note (the note table's 3g+2: the periods going down) is not lower
-// than it, 31 past them all, but 30 at most (barsShown-1: bar 31, A-8..B-8, isn't drawn, its notes on bar 30; bar
-// 31 left alone): the note table's every period, one less and one more.
+// Each tone's bar is the first bar g whose last note (the note table's 4g+3: the periods going down) is not lower
+// than it, the top one (barsShown-1) past them all: the note table's every period, one less and one more.
 func TestCalcAnalyzerEveryNote(tt *testing.T) {
 	t := testkit.New(tt)
 	p := newAnalyzer(t, newModule(hold, endTrack).bytes(), 0)
 	tones, volumes, bars := sym(t, "analyzerTones"), sym(t, "analyzerVolumes"), sym(t, "Bars")
 	notes := p.noteTable()
 	linear := func(tone int) int {
-		for g := range 31 {
-			if notes[3*g+2] <= tone {
+		for g := range barsShown - 1 {
+			if notes[barNotes*g+barNotes-1] <= tone {
 				return g
 			}
 		}
-		return 31
+		return barsShown - 1
 	}
-	want := func(tone int) int { return min(linear(tone), barsShown-1) }
 	for _, n := range notes {
 		for _, tone := range []int{n - 1, n, n + 1} {
 			p.m.Load(bars, make([]byte, 128))
 			p.m.Load(tones, []byte{byte(tone), byte(tone >> 8), 0, 0, 0, 0})
 			p.m.Load(volumes, []byte{15, 0, 0})
 			call(t, p.m, "calcAnalyzer")
-			assert.Equal(t, byte(14), p.bar(want(tone))[0], "tone #%03X: bar %d", tone, want(tone))
-			assert.Zero(t, p.bar(31), "tone #%03X: bar 31", tone)
+			assert.Equal(t, byte(14), p.bar(linear(tone))[0], "tone #%03X: bar %d", tone, linear(tone))
+			assert.Zero(t, p.bar(barsShown), "tone #%03X: past the bars", tone)
 		}
 	}
 }
@@ -206,24 +204,24 @@ func positionModule(n int) []byte {
 }
 
 // positionBar is the position bar's line as the analyzer draws it: dots (#AA) but the first byte's two left pixels
-// (x 192, 193: a gap from the scroll box), with the mark, 6 pixels at pixel at of the 64.
+// (x 208, 209: a gap from the scroll box), with the mark, 6 pixels at pixel at of the 48.
 func positionBar(at int) []byte {
-	bar := []byte{0x2A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA}
-	for x := at; x < at+6 && x < 64; x++ {
+	bar := []byte{0x2A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA}
+	for x := at; x < at+6 && x < 48; x++ {
 		bar[x/8] |= 0x80 >> (x % 8)
 	}
 	return bar
 }
 
-// The position bar marks position p of n at pixel p*56/(n-1)+2 (2 for a module of one position): x 194..199 for the
+// The position bar marks position p of n at pixel p*40/(n-1)+2 (2 for a module of one position): x 210..215 for the
 // first, 250..255 for the last.
 func TestPositionBar(tt *testing.T) {
 	t := testkit.New(tt)
-	for n, marks := range map[int][]int{5: {2, 16, 30, 44, 58, 2}, 2: {2, 58, 2}, 1: {2, 2}} {
+	for n, marks := range map[int][]int{5: {2, 12, 22, 32, 42, 2}, 2: {2, 42, 2}, 1: {2, 2}} {
 		p := newAnalyzer(t, positionModule(n), 0)
 		for k, at := range marks {
 			p.frame()
-			assert.Equal(t, positionBar(at), p.m.Bytes(testkit.PixelLine(positionRow)+analyzerCell, 8),
+			assert.Equal(t, positionBar(at), p.m.Bytes(testkit.PixelLine(positionRow)+analyzerCell, 6),
 				"%d positions, frame %d", n, k)
 		}
 	}
@@ -236,7 +234,7 @@ func TestFast(tt *testing.T) {
 	p.m.Poke(sym(t, "quarksPerFrame"), 3)
 	p.frame()
 	assert.Equal(t, window+0xC9+2, int(p.m.Word(sym(t, "CurrentPosition"))), "position 2")
-	assert.Equal(t, positionBar(30), p.m.Bytes(testkit.PixelLine(positionRow)+analyzerCell, 8))
+	assert.Equal(t, positionBar(22), p.m.Bytes(testkit.PixelLine(positionRow)+analyzerCell, 6))
 }
 
 // Without looping, the frame that passes the loop point ends with CF (the view's next file); with looping it plays on.
@@ -270,7 +268,7 @@ func TestNoPositions(tt *testing.T) {
 			prev(pc)
 		}
 		if pc == step {
-			if steps++; steps > 0x10000 { // more than any divisor from 1 up takes (56*255 at most)
+			if steps++; steps > 0x10000 { // more than any divisor from 1 up takes (40*255 at most)
 				panic(errHang{})
 			}
 		}

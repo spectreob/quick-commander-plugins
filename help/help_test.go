@@ -85,22 +85,19 @@ func TestHelpKeyClick(tt *testing.T) {
 	}
 }
 
-// The page of QC's mode and panel first: a drive's in the file menu, the main menu, a folder's (the SD card's), the
-// tape's; its title on line 0, the first item's description under the items; the help the whole screen: line 22
-// Space's hint (none grey), line 23 the band.
+// The page of QC's panel first: a drive's, a folder's (the SD card's), the tape's; its title on line 0, the first
+// item's description under the items; the help the whole screen: line 22 Space's hint (none grey), line 23 the band.
 func TestHelpFirstPage(tt *testing.T) {
 	for _, c := range []struct {
-		mode, medium byte
+		medium       byte
 		title, first string
 	}{
-		{testkit.PanelModeFiles, testkit.PanelDrive, "Help: file menu", "C, Y     Copy"},
-		{testkit.PanelModeBoot, testkit.PanelDrive, "Help: main menu", "N        Disk name"},
-		{testkit.PanelModeFiles, testkit.PanelFolder, "Help: SD card", "Enter, 0 Open, run"},
-		{testkit.PanelModeFiles, testkit.PanelImage, "Help: SD card", "Enter, 0 Open, run"},
-		{testkit.PanelModeFiles, testkit.PanelTape, "Help: tape", "Enter    Run, view"},
-		{testkit.PanelModeBoot, testkit.PanelTape, "Help: tape", "Enter, 0 Run"},
+		{testkit.PanelDrive, "Help: drive", "C, Y     Copy"},
+		{testkit.PanelFolder, "Help: folders", "Enter, 0 Open, run"},
+		{testkit.PanelImage, "Help: folders", "Enter, 0 Open, run"},
+		{testkit.PanelTape, "Help: tape", "Enter    Run"},
 	} {
-		h := help(tt, c.mode, c.medium, 0xFF, false)
+		h := help(tt, testkit.PanelModeFiles, c.medium, 0xFF, false)
 		s := h.Screen()
 		assert.Equal(tt, c.title, strings.TrimSpace(s[0]), "%q", s)
 		assert.True(tt, strings.HasPrefix(s[1][1:], c.first), "the first item: %q", s[1])
@@ -113,12 +110,20 @@ func TestHelpFirstPage(tt *testing.T) {
 	}
 }
 
+// The list of drives has its own page first whatever medium its panel shows.
+func TestHelpDrivesFirst(tt *testing.T) {
+	for _, medium := range []byte{testkit.PanelDrive, testkit.PanelFolder, testkit.PanelImage, testkit.PanelTape} {
+		h := help(tt, testkit.PanelModeDrives, medium, 0xFF, false)
+		assert.Equal(tt, "Help: drives", strings.TrimSpace(h.Screen()[0]), "medium %d", medium)
+	}
+}
+
 // The cursor: down, right to the other column, End, up; the item's cells blue, what it does under the band, its words
 // wrapped within 48 characters.
 func TestHelpCursor(tt *testing.T) {
 	h := help(tt, testkit.PanelModeFiles, testkit.PanelDrive, 0xFF, false, keyDown)
 	s := h.Screen()
-	rows := 12 // the file menu's 24 items
+	rows := 14 // the drive's 28 items
 	described := strings.Join(fields(s[1+rows+1:22]), " ")
 	assert.Equal(tt, "Compact the disk: its files moved over the deleted ones; with marked files, from the first "+
 		"marked one on.", described)
@@ -132,8 +137,11 @@ func TestHelpCursor(tt *testing.T) {
 	assert.Equal(tt, byte(0x4E), h.M.Peek(0x5800+2*32+16), "the right column's line 2")
 	h.Key(keyEnd)
 	require.NoError(tt, h.Run(20))
-	assert.Equal(tt, byte(0x4E), h.M.Peek(0x5800+12*32+16), "the last item")
-	assert.Equal(tt, findDescription, strings.Join(fields(h.Screen()[1+rows+1:22]), " "), "End selects Find")
+	assert.Equal(tt, byte(0x4E), h.M.Peek(0x5800+14*32+16), "End selects the last item")
+	clear(h.Text[:])
+	h.Key(keyUp)
+	require.NoError(tt, h.Run(20))
+	assert.Equal(tt, findDescription, strings.Join(fields(h.Screen()[1+rows+1:22]), " "), "Find is the one before it")
 	for range 2 {
 		h.Key(keyUp)
 		require.NoError(tt, h.Run(20))
@@ -142,7 +150,8 @@ func TestHelpCursor(tt *testing.T) {
 	clear(h.Text[:])
 	h.Key(keyUp)
 	require.NoError(tt, h.Run(20))
-	assert.Equal(tt, "Matching plugins by name, with the selected description below. Enter opens the file.",
+	assert.Equal(tt, "The plugins that open the file and those that need no file (on a folder these alone). "+
+		"Enter or a plugin's key starts it; left and right: the first and the last one.",
 		strings.Join(fields(h.Screen()[1+rows+1:22]), " "), "U: plugin menu")
 }
 
@@ -151,34 +160,41 @@ func TestHelpPages(tt *testing.T) {
 	titles := func(pc bool) []string {
 		h := help(tt, testkit.PanelModeFiles, testkit.PanelDrive, 0xFF, pc)
 		var got []string
-		for range 7 {
-			got = append(got, strings.TrimSpace(h.Screen()[0]))
+		for range 6 {
+			screen := h.Screen()
+			title := strings.TrimSpace(screen[0])
+			got = append(got, title)
+			if title == "Help: drives" {
+				page := strings.Join(screen[1:], "\n")
+				for _, item := range []string{"One row", "First, last", "Open drive", "Back to files", "Switch panel", "Exit to TR-DOS"} {
+					assert.Contains(tt, page, item)
+				}
+			}
 			h.Key(' ')
 			require.NoError(tt, h.Run(20))
 		}
 		return got
 	}
-	assert.Equal(tt, []string{"Help: file menu", "Help: main menu", "Help: SD card", "Help: tape", "Help: tape",
-		"Help: file menu", "Help: main menu"}, titles(false))
-	assert.Equal(tt, []string{"Help: file menu", "Help: main menu", "Help: SD card", "Help: tape", "Help: tape",
-		"Help: PC keys", "Help: file menu"}, titles(true))
+	assert.Equal(tt, []string{"Help: drive", "Help: folders", "Help: tape", "Help: drives", "Help: drive", "Help: folders"},
+		titles(false))
+	assert.Equal(tt, []string{"Help: drive", "Help: folders", "Help: tape", "Help: drives", "Help: PC keys", "Help: drive"},
+		titles(true))
 }
 
 func TestHelp48Keys(tt *testing.T) {
 	h := helpOn(tt, testkit.PanelModeFiles, testkit.PanelFolder, 0xFF, false, true)
 	card := strings.Join(h.Screen(), "\n")
-	assert.Contains(tt, card, "View screen")
+	assert.Contains(tt, card, "V        View")
 	assert.NotContains(tt, card, "Find")
 	assert.NotContains(tt, card, "Other panel")
 	for _, page := range []struct {
 		title string
 		items []string
 	}{
-		{"Help: tape", []string{"Delete", "Main menu"}},
-		{"Help: tape", []string{"File menu"}},
-		{"Help: file menu", []string{"Rename", "Delete", "Mark", "Full catalog", "Find"}},
-		{"Help: main menu", []string{"File menu", "Find"}},
-		{"Help: SD card", nil},
+		{"Help: tape", []string{"Delete", "Mark", "Exit"}},
+		{"Help: drives", []string{"Open drive", "Volume name", "Back to files", "Exit to TR-DOS"}},
+		{"Help: drive", []string{"Rename", "Delete", "Mark", "Full catalog", "Find", "Disk name", "Exit"}},
+		{"Help: folders", nil},
 	} {
 		h.Key(' ')
 		require.NoError(tt, h.Run(20))
@@ -190,16 +206,82 @@ func TestHelp48Keys(tt *testing.T) {
 	}
 }
 
+func TestHelp48Target(tt *testing.T) {
+	for _, letter := range []byte{0, 'S'} {
+		panels := make([]byte, testkit.PanelsSize)
+		panels[testkit.PanelsMedium] = testkit.PanelFolder
+		panels[testkit.PanelsOtherLetter] = letter
+		h := &testkit.Host{Plugin: testkit.Plugin(tt, "HELP"), Panels: panels, SingleScreen: true}
+		require.NoError(tt, h.Start())
+		require.NoError(tt, h.Run(50))
+		screen := strings.Join(h.Screen(), "\n")
+		require.Contains(tt, screen, "C, Y     Copy")
+		require.Contains(tt, screen, "M        Move")
+		if letter == 0 {
+			require.Contains(tt, screen, "Grey: no target")
+		} else {
+			require.NotContains(tt, screen, "Grey: no target")
+		}
+	}
+}
+
 func TestHelpFolderFind(tt *testing.T) {
 	h := help(tt, testkit.PanelModeFiles, testkit.PanelFolder, 0xFF, false)
 	require.Contains(tt, strings.Join(h.Screen(), "\n"), "CS+F     Find")
 	h.Key(keyRight)
 	require.NoError(tt, h.Run(20))
-	for range 5 {
+	for range 4 {
 		h.Key(keyDown)
 		require.NoError(tt, h.Run(20))
 	}
+	// The plugin clears unused rows in video memory without calling FnPrint.
+	clear(h.Text[:])
+	h.Key(keyDown)
+	require.NoError(tt, h.Run(20))
 	assert.Equal(tt, findDescription, strings.Join(fields(h.Screen()[18:22]), " "))
+}
+
+// Every item's description fits its page: the lines left under the page's rows of items, their words wrapped as the
+// plugin wraps them.
+func TestHelpDescriptionsFit(tt *testing.T) {
+	h := help(tt, testkit.PanelModeFiles, testkit.PanelDrive, 0xFF, false)
+	sym := func(name string) uint16 { return testkit.Sym(tt, "help.sym", "hl."+name) }
+	text := func(at uint16) (string, uint16) {
+		var b []byte
+		for ; h.M.Peek(at) != 0; at++ {
+			b = append(b, h.M.Peek(at))
+		}
+		return string(b), at + 1
+	}
+	width, pages := int(sym("descChars")), int(sym("pages48")-sym("pages"))
+	require.Equal(tt, 10, pages)
+	for i := range uint16(pages) {
+		page := h.M.Word(sym("pages") + 2*i)
+		title := string(h.M.Bytes(page, int(sym("titleLength"))))
+		count := int(h.M.Peek(page + sym("titleLength")))
+		room := int(sym("bottom")) - (int(sym("top")) + (count+1)/2)
+		for item := range uint16(count) {
+			entry := h.M.Word(page + sym("titleLength") + 1 + 2*item)
+			_, at := text(entry + 1)
+			name, at := text(at)
+			description, _ := text(at)
+			if entry == sym("item_view") {
+				assert.Equal(tt, "Enter or V opens RCS. CS+V shows text, SS+V sprites. "+
+					"In QReader, Tab selects a link. Enter and 0 follow it or open the next file. Click follows a link.",
+					description)
+			}
+			lines := 0
+			for rest := description; rest != ""; lines++ {
+				n := min(width, len(rest))
+				if n < len(rest) && rest[n] != ' ' {
+					n = strings.LastIndexByte(rest[:n], ' ')
+				}
+				require.Positive(tt, n, description)
+				rest = strings.TrimPrefix(rest[n:], " ")
+			}
+			assert.LessOrEqual(tt, lines, room, "%s, %s: %s", title, name, description)
+		}
+	}
 }
 
 // The items QC can't do now grey: no card found, the SD card's; no tape's panel, the tape's; why on line 22, grey.
@@ -210,11 +292,11 @@ func TestHelpGrey(tt *testing.T) {
 		item string
 		line int
 		cell uint16
-	}{{"S, SS+S  SD card", 6, 16}, {"T, SS+T  Tape", 8, 16}} {
+	}{{"S, SS+S  Card, disk", 4, 16}, {"T, SS+T  Tape", 6, 16}} {
 		assert.Contains(tt, s[c.line], c.item)
 		assert.Equal(tt, byte(0x07), h.M.Peek(0x5800+uint16(c.line)*32+c.cell), c.item)
 	}
-	assert.Equal(tt, byte(0x46), h.M.Peek(0x5800+7*32+16), "Gotek's needs none")
+	assert.Equal(tt, byte(0x46), h.M.Peek(0x5800+5*32+16), "Gotek's needs none")
 	assert.Equal(tt, " Grey: no esxDOS                 Space: next page  ", s[22],
 		"why: no esxDOS, on line 22 under the description; Space's hint at its end")
 	assert.Equal(tt, []byte{0x07, 0x07, 0x47, 0x47}, []byte{h.M.Peek(0x5800 + 22*32 + 1), h.M.Peek(0x5800 + 22*32 + 20),
@@ -223,6 +305,28 @@ func TestHelpGrey(tt *testing.T) {
 	assert.True(tt, strings.HasPrefix(h.Screen()[22], " Grey: not on ZC "), "esxDOS there: the card's abilities not")
 	h = help(tt, testkit.PanelModeFiles, testkit.PanelDrive, 0xFF, false)
 	assert.Equal(tt, "Space: next page", strings.TrimSpace(h.Screen()[22]), "none grey: Space's hint alone")
+}
+
+// ProfROM (its BASIC 48's LD-BYTES asks its service) mounts tapes and images with no esxDOS: T is there, in a folder
+// that mounts a tape the images' keys too, nothing grey.
+func TestHelpProfROM(tt *testing.T) {
+	for _, c := range []struct {
+		name        string
+		medium, can byte
+	}{
+		{"drive", testkit.PanelDrive, testkit.PanelCanCard},
+		{"folder", testkit.PanelFolder, testkit.PanelCanCard | testkit.PanelCanTape},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			panels := make([]byte, testkit.PanelsSize)
+			panels[testkit.PanelsMedium], panels[testkit.PanelsCan] = c.medium, c.can
+			h := &testkit.Host{Plugin: testkit.Plugin(tt, "HELP"), File: make([]byte, 16), Name: "FILE.TXT", Panels: panels}
+			require.NoError(tt, h.Start())
+			copy(h.M.ROM[0x567:], []byte{0xCF, 0x94})
+			require.NoError(tt, h.Run(50))
+			assert.Equal(tt, "Space: next page", strings.TrimSpace(h.Screen()[22]), "none grey")
+		})
+	}
 }
 
 // A key not the help's ends it (ReasonEnd); the panels drawn again by QC (FlagCovers).

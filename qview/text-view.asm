@@ -325,10 +325,13 @@ waitInputFrame
         ifdef ATM_VIEW
         call atmCommit
         jr nc,waitWithPointer
-        ld a,(mouseHeld)
+        ld a,(MouseHeld)
         or a
         jr z,afterWait
 waitWithPointer
+        endif
+        ifndef WIDE_VIEW
+        call WaitPageIn
         endif
         push ix
         call MousePoll
@@ -336,12 +339,12 @@ waitWithPointer
         pop ix
 waitKey
         halt
-        ifdef TS_VIEW
-        call tsFlip             ;a scroll's offset at the frame's start
-        endif
         push ix
         call MousePointer
         pop ix
+        ifdef TS_VIEW
+        call tsFlip             ;the pointer is off before moving or copying rows
+        endif
         ifdef ATM_VIEW
 afterWait
         endif
@@ -354,8 +357,10 @@ afterWait
         call z,mouseRepeat
         or a
         jr z,waitInputFrame
-        bit 7,a
-        call nz,mouseKey
+        ifndef WIDE_VIEW
+        call WaitPageOut
+        endif
+        call m,mouseKey
         or a
         jr z,waitInputFrame
         push af
@@ -384,18 +389,15 @@ keyFound
         jp (hl)
 
 mouseRepeat
-        ld a,(mouseHeld)
-        or a
-        ret z
-        ld bc,#FADF
-        in a,(c)
+        ld hl,MouseHeld
+        ld a,#FA
+        in a,(#DF)
         cpl
         and 7
         jr nz,mouseRepeatKey
-        ld (mouseHeld),a
-        ret
+        ld (hl),a
 mouseRepeatKey
-        ld a,(mouseHeld)
+        ld a,(hl)
         ret
 mouseKey
         cp plugin.KeyMouse|plugin.MouseRight
@@ -408,11 +410,11 @@ mouseOther
         cp plugin.KeyMouse+8
         ret nc
         call mouseAction
-        ld (mouseHeld),a        ;repeat the original command until the button is released
+        ld (MouseHeld),a        ;repeat the original command until the button is released
         ret
 mouseAction
         ifdef WIDE_VIEW
-        call wideMouseCoords
+        call WideMouseCoords
         ld h,d
         ld l,e
         ld a,h
@@ -569,7 +571,6 @@ codingKnown     db 0
 codingScanned   db 0
 viewerDrawn     db 0
 Click           db 0
-mouseHeld       db 0
 clockFrames     db 1
 printPlace      dw 0
 printCharacter  db 0

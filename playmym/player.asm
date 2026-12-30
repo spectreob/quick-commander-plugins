@@ -353,6 +353,7 @@ pageIn
         ld a,(hl)
         push af
         call Mute
+        call RecheckSource
         pop af
         and 3
         rrca

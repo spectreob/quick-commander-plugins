@@ -17,10 +17,14 @@ romBasic128     equ 2
 copyMode        equ #44         ;128K span, exact Page0, real ROM
 playMode        equ #48         ;128K span, standard ROM mapping, write protected RAM
 romLoad         equ #0556
-romInternal     equ #0562
 romContinue     equ #0567       ;past the keyboard IN, RRA and AND of LD-BYTES
+romHook         equ #056C       ;in LD-BYTES, its first CALL for an edge: the operand alone changes. Programs compare
+                                ;the bytes before it, enter at them, copy the routine and put their own operand here
+romEdge         equ #05E7       ;LD-EDGE-1, called there
 kbdWrapper      equ #386E       ;ZX-Evo's keyboard extension in the BASIC 48 ROM
 kbdExtBranch    equ #3874
+romStart        equ #0006       ;the operand of BASIC 48's JP START-NEW, all a reset changes: a program with an IM 2
+                                ;table of #FF puts JR or JP at #FFFF and takes its operand from the ROM's first bytes
 romRoom         equ #3C97       ;unused bytes of the standard BASIC 48 ROM, before the font
 stripeBytes     equ 128         ;a border change about every 4.4K T-states in a long copy
 
@@ -44,6 +48,11 @@ tapeCheck
         inc hl
         inc de
         djnz tapeCheck
+        ld hl,(window+romHook+1)
+        ld de,romEdge
+        or a
+        sbc hl,de
+        ret nz
         call blankGate
         ret z
         call romSums
@@ -158,35 +167,35 @@ crcNext
         dec h
         inc l
         jr nz,crcMake
-        ld hl,window
+        ld de,window
         call halfSum
-        push de
+        push bc
         call halfSum
+        ld d,b
+        ld e,c
         pop hl
         ret
 halfSum
-        ld de,#FFFF
-        ld bc,#2000
-romByte
-        ld a,(hl)
-        xor d
-        inc hl
-        exx
-        ld l,a
+        ld bc,#FFFF
         ld h,high crcHigh
+romBytes
+        dup 8                   ;unrolled: up to three ROMs are read before the tape's start
+        ld a,(de)
+        xor b
+        ld l,a
         ld a,(hl)
-        exx
-        xor e
-        ld d,a
-        exx
+        xor c
+        ld b,a
         inc h
-        ld a,(hl)
-        exx
-        ld e,a
-        dec bc
-        ld a,b
-        or c
-        jr nz,romByte
+        ld c,(hl)
+        dec h
+        inc e
+        edup
+        jr nz,romBytes
+        inc d
+        ld a,d
+        and #1F
+        jr nz,romBytes
         ret
 
 ; Evo firmware variants with DOS hooks in the former padding. Restore the
@@ -232,21 +241,21 @@ restore28
 Prepare
         ld hl,(romPorts)
         ld (romPort0),hl
-        ld (resetPage+logicOffset),hl
+        ld (resetPage),hl
         ld (reset128Page+reset128Offset),hl
         ld hl,(romPorts+2)
         ld (logicPort1+logicOffset),hl
         ld hl,(romPorts+4)
         ld (gatePort+gateOffset),hl
         ld (logicPort2+logicOffset),hl
-        ld (resetPage2+logicOffset),hl
+        ld (resetPage2),hl
         ld hl,(romPorts+6)
         ld (romPort3),hl
         ld (bootPort3+bootOffset),hl
         ld (logicPort3+logicOffset),hl
         ld hl,(romPorts+8)
         ld (romPortMode),hl
-        ld (resetMode+logicOffset),hl
+        ld (resetMode),hl
         ld (reset128Mode+reset128Offset),hl
         ld (bootPortMode+bootOffset),hl
         ld a,(romPages+1)
@@ -259,6 +268,9 @@ Prepare
         ld de,window
         ld bc,logicSize
         ldir
+        ld hl,resetImage
+        ld c,resetSize
+        call InstallReset
 ; Store only the tape pages' physical numbers, in order (skip the four reserved copies).
         ld de,window+logicPages-Logic
         ld a,(tr.romRam+plugin.RomRamGroup)
@@ -309,16 +321,7 @@ romCopy
         ld de,window+romRoom
         ld bc,gateSize
         ldir
-        ld hl,window+romLoad
-        ld de,window+nativeLoad
-        ld bc,romContinue-romLoad
-        ldir
-        ld hl,hookImage
-        ld de,window+romLoad
-        ld bc,hookSize
-        ldir
-        ld hl,GateReset
-        call putJump
+        call romHooked
         call tapeKeyboard
 ; Choose BASIC 128 only when the ROM matches the existing RunTape test.
         ld a,(romGroup)
@@ -333,8 +336,6 @@ romCopy
         ld de,window+Reset128
         ld bc,reset128Size
         ldir
-        ld hl,Reset128
-        call putJump
         ld a,(tr.want128)
         or a
         jr z,choose48
@@ -379,11 +380,6 @@ selectBootHeader
         ld (boot48Command+3+boot48Offset),a
         ret
 
-putJump
-        ld a,#C3
-        ld (window),a
-        ld (window+1),hl
-        ret
 romPort0        dw 0
 romPort3        dw 0
 romPortMode     dw 0
@@ -408,48 +404,39 @@ kbdSignature
         db #DD,#E5,#FD,#CB,#01,#66,#28,#03,#CD,#42,#3A,#CD,#BF,#02,#DD,#E1,#C9
 kbdSignatureEnd
 
-; The shared prologue still sets AF' as in the original ROM. A clear carry in AF' is the real VERIFY.
-hookImage       equ $
-        disp romLoad
-        inc d
-        ex af,af'
-        dec d
-        jp gateFull
-        ds romInternal-$
-        nop                     ;both #0562 and #0563 are legal entrances
-        jp gateLow
-hookSize        equ $-romLoad
-        ent
+; romHooked: the ways into the gate, in the copy of BASIC 48 in W3. All of LD-BYTES before its first edge is the ROM's.
+romHooked
+        ld hl,gateLoad
+        ld (window+romHook+1),hl
+        ld hl,GateReset
+        ld (window+romStart),hl
+        ret
 
 gateImage       equ $
         disp romRoom
-gateFull
+; The tape startup can find the native-ROM return entry just before the LD-BYTES hook.
+GateExitMark
+        db "QCT!"
+        dw gateRestore
+gateLoad
         ex af,af'
-        jr nc,verifyFull
-        ex af,af'
-        di
-        ld hl,tr.tapestub.SA_LD_RET
-        push hl
-        xor a                   ;from the full LD-BYTES entry, wait for BREAK at the end
-        jr gateEnter
-verifyFull
-        ex af,af'
-        jp nativeLoad+3         ;the original #0556 prologue has already run
-gateLow
-        ex af,af'
-        jr nc,verifyLow
+        jr nc,gateVerify        ;a clear carry in AF' is the real VERIFY
         ex af,af'
         di
-        or 1                    ;from an internal entrance, return NC immediately at the end
-        jr gateEnter
-verifyLow
-        ex af,af'
-        jp nativeLoad+romInternal-romLoad
+        inc sp                  ;LD-BYTES does not go on
+        inc sp
+        ld a,h                  ;Z: the whole of LD-BYTES, SA/LD-RET in HL and on the stack: BREAK awaited at the tape's
+        cp high tr.tapestub.SA_LD_RET ;end. NZ, an entrance past them: NC at once
+        jr nz,gateEnter
+        ld a,l
+        cp low tr.tapestub.SA_LD_RET
 ; BC and HL are restored after W2. The normal pushes are made on the game's stack before any mapping changes.
 gateEnter
         push bc
         push hl
         push af
+gateOpen
+        ds 4                    ;BaseConf: its paging ports open for the logic alone (baseTape.putPorts)
         ld bc,(gatePort)
 gateRead2
         in a,(c)
@@ -464,6 +451,8 @@ gateBank equ $+1
         jp Logic
 GateReturn
         out (c),a
+gateClose
+        ds 4                    ;BaseConf: closed, #1F is the joystick's for the game again
         pop hl
         pop bc
         ex af,af'
@@ -471,20 +460,25 @@ GateReturn
 gatePort        dw 0
 GateReset
         di
+        ld d,#5B
+        scf                     ;run the native ROM's reset
+gateRestore                     ;CF set for reset, clear for return. D is the high byte of scratch RAM in W1.
+gateResetOpen
+        ds 4
         ld bc,(gatePort)
         ld a,(gateBank)
         out (c),a
         jp LogicReset
-nativeLoad
-        ds romContinue-romLoad
-        jp romContinue
+gateVerify
+        ex af,af'
+        jp romEdge
 gateEnd
         assert gateEnd <= #3D00 ;do not overwrite the BASIC font or the DOS entry points
         ent
 gateSize        equ gateEnd-romRoom
 gateOffset      equ gateImage-romRoom
 
-; Same reset entry in BASIC 128. Its #0556 and #05xx mean other things.
+; The reset in BASIC 128: its first bytes stay, they end in a jump here.
 reset128Image   equ $
         disp #00C7           ;the original cold start's RAM test (boot128 enters after it)
 Reset128
@@ -559,15 +553,52 @@ bootEnd
 bootOffset      equ bootImage-bootStart
 bootSize        equ bootEnd-bootStart
 
-boot48Image     equ $
-        disp #8000
-boot48
+; bootEmpty clears the memory from #5B00 but the starter, the plugin's own image in page 2 too.
+        macro bootEmpty
         xor a
         ld hl,#5B00
         ld de,#5B01
         ld bc,#24FF
         ld (hl),a
         ldir
+        ld hl,#8000+bootBytes
+        ld de,#8001+bootBytes
+        ld bc,#3FFF-bootBytes
+        ld (hl),a
+        ldir
+        endm
+
+; bootLeave goes to HL, the interrupts on, with the starter's own code at #8000 cleared: a program may count on the
+; memory it has not loaded being 0. What clears it lies under the stack, that BASIC writes over.
+        macro bootLeave
+        di
+        ld (.to),hl
+        ld hl,-bootClearSize
+        add hl,sp
+        ld (.clear),hl
+        ex de,hl
+        ld hl,.code
+        ld bc,bootClearSize
+        ldir
+.clear  equ $+1
+        jp 0
+.code
+        ld hl,#8000
+        ld de,#8001
+        ld bc,bootBytes-1
+        ld (hl),l
+        ldir
+        ei
+.to     equ $+1
+        jp 0
+        assert $-.code == bootClearSize
+        endm
+bootClearSize   equ 16
+
+boot48Image     equ $
+        disp #8000
+boot48
+        bootEmpty
         ld hl,tr.tapestub.InitFrom
         ld de,initCopy
         ld bc,tr.tapestub.InitEditor-tr.tapestub.InitFrom
@@ -585,6 +616,8 @@ boot48
         ld hl,#FFFF
         jp initCopy
 boot48Load
+        ld a,#10                ;as BASIC 128's menu leaves it: 128K programs page through this copy
+        ld (tr.tapestub.BANK_M),a
         call tr.tapestub.CLS_LOWER
         ld hl,(basicEditLine)
 boot48LineSize equ $+1
@@ -596,11 +629,13 @@ boot48LineSize equ $+1
         ld hl,boot48Command
         inc c                   ;include the line's final ENTER
         ldir
-        jp basicExecute
+        ld hl,basicExecute
+        bootLeave
 boot48Command
         db #EF,'"','"',#0D,#F7,#0D ;LOAD "", ENTER or colon, RUN, ENTER
 boot48End
 initCopy        equ boot48End
+bootBytes       equ initCopy+tr.tapestub.InitEditor-tr.tapestub.InitFrom+3-boot48
         ent
 boot48Size      equ boot48End-boot48
 boot48Offset    equ boot48Image-boot48
@@ -608,12 +643,7 @@ boot48Offset    equ boot48Image-boot48
 boot128Image    equ $
         disp #8000
 boot128
-        xor a
-        ld hl,#5B00
-        ld de,#5B01
-        ld bc,#24FF
-        ld (hl),a
-        ldir
+        bootEmpty
         ld hl,(tr.tapestub.ROM0Image+4)
         ld de,#5B00
         ld bc,(tr.tapestub.ROM0Image+7)
@@ -655,8 +685,10 @@ boot128Ready
         ld (tr.tapestub.EditorMode),a
         ld bc,0
         call tr.tapestub.PrintAt
-        jp tr.tapestub.TapeLoaderRun
+        ld hl,tr.tapestub.TapeLoaderRun
+        bootLeave
 boot128End
+        assert $-boot128 <= bootBytes
         ent
 boot128Size     equ boot128End-boot128
 
@@ -713,7 +745,7 @@ game3Known
         push hl
         ld h,b
         ld l,c
-        cp (hl)
+        xor (hl)                ;another block: NC and NZ as in the ROM, a loader then asks again
         pop hl
         jp nz,loadFailed
 ; W3 holds the source. Mirror the destination's page at W1 and transfer straight to it.
@@ -1060,27 +1092,19 @@ window1Ready
         ret
 
 LogicReset
-        ld hl,resetImage
-        ld de,#5B00
-        ld bc,resetSize
+        ld e,0
+        ld hl,resetAt
+resetLength equ $+1
+        ld bc,0
         ldir
-        jp #5B00
-resetImage
-resetPage2 equ $+1
-        ld bc,0
-        ld a,2
-        out (c),a
-resetPage equ $+1
-        ld bc,0
-        xor a
-        out (c),a
-resetMode equ $+1
-        ld bc,0
-        ld a,#41
-        out (c),a
-        rst 0
-        ds 2
-resetSize       equ $-resetImage
+        ld a,#C9                ;RET after restoring the native map
+        jr nc,resetReturn
+        ld a,#C7                ;RST 0
+resetReturn
+        ld (de),a
+        ld h,d                  ;the restore code fits in the same 256 bytes
+        ld l,0
+        jp (hl)
 
 logicPort1      dw 0
 logicPort2      dw 0
@@ -1101,11 +1125,38 @@ tapePosition    dw window
 logicEnd
 logicPages      equ (logicEnd+255)&#FF00
 atmBuffer       equ #BE00
+resetAt         equ atmBuffer+stripeBytes
 logicStack      equ #BFFE
-        assert logicPages+128 <= atmBuffer && atmBuffer+stripeBytes < logicStack
+        assert logicPages+128 <= atmBuffer && resetAt+ResetRoom < logicStack
         ent
 logicSize       equ logicEnd-Logic
 logicOffset     equ logicImage-Logic
+ResetRoom       equ #40
+
+; HL is the native map restoration code, C its length. W3 holds the loader's page.
+InstallReset
+        ld a,c
+        ld (window+resetLength-Logic),a
+        ld b,0
+        ld de,window+resetAt-Logic
+        ldir
+        ret
+
+resetImage
+resetPage2 equ $+1
+        ld bc,0
+        ld a,2
+        out (c),a
+resetPage equ $+1
+        ld bc,0
+        xor a
+        out (c),a
+resetMode equ $+1
+        ld bc,0
+        ld a,#41                ;the firmware's normal 128K map, with automatic TR-DOS
+        out (c),a
+resetSize       equ $-resetImage
+
 
 ; The CCITT table's high and low halves (romSums'), each on a page of its own.
 crcHigh         equ tr.copyBuf

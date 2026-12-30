@@ -8,23 +8,24 @@ Pixels          equ #4000
 Attributes      equ #5800
 TextColour      equ #0F         ;white on blue
 BarColour       equ #30         ;black on yellow
-QuestionBorder  equ 1           ;QC's question over this screen: the text's blue
 
         include "../common/zx-scroll.asm"
 
-; screenPrepare: any machine's (NC). screenOff: nothing (QC's question and its end over this screen).
+; screenPrepare: any machine's (NC). screenOff: nothing.
 screenPrepare
         or a
 screenOff
         ret
 
 ; screenOn: the pixels off, the text's lines white on blue, the status and keys' lines black on yellow.
+; screenColours: the colours alone.
 screenOn
         ld hl,Pixels
         ld de,Pixels+1
         ld bc,6144-1
         ld (hl),0
         ldir
+screenColours
         ld hl,Attributes
         ld de,Attributes+1
         ld bc,Rows*32-1

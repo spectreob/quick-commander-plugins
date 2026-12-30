@@ -13,7 +13,7 @@ ReadSize        equ #400
 StackRoom       equ 96
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,0,0,0
+        pluginHeader Size,plugin.KindView,0,0,0,0
 Start
         assert Start == plugin.Entry
         ld (fileBlock),ix

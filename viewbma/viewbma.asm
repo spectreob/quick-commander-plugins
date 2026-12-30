@@ -1,453 +1,646 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; 4-bit BMP viewer for ATM2 and Baseconf, a QC plugin for files of the extension BMP (MENU.INI): an uncompressed
-; picture of 16 colours on the EGA screen of 320x200 (a larger one its middle), its palette the nearest of the 64
-; colours; the "approximately equal" sign when a colour the picture has is more than Off from its nearest in a
-; channel. Needs native TR-DOS for the video port (FnTrdosOut). The EGA screen is in pages 3 and 7, QC's: the plugin
-; keeps them in its pages 4 and 5 while it shows the picture. The picture's part is common/bmp.asm.
+; BMP viewer for ATM2 and the ZX Evolution's BaseConf: the EGA screen of 320x200, 16 of the 64 colours. A picture of 4, 8
+; or 24 bits a pixel, uncompressed, is made smaller to the screen and shown from the top down while the file is read by
+; parts (common/bmp-file.asm, common/shrink.asm, common/picture.asm), its colours by common/ega64.asm.
+;
+; A picture of 16 colours that fits the screen keeps its pixels: each colour is the nearest of the 64, no pattern, the
+; margins in colour 0; the "approximately equal" sign stands in the corner when a colour it has is more than Off from its
+; nearest in a channel.
+;
+; The EGA screen is in pages 3 and 7, free above 256K (plugin.HostScreensFree).
 ;
 ; Build: just build in the plugins' folder, or sjasmplus viewbma/viewbma.asm (writes the file VIEWBMA).
         device ZXSPECTRUM128
         include "../plugin.asm"
         module bma
 
-Window          equ #C000       ;the file's first 16K
-StackRoom       equ 64
-PaletteOn       equ #BF77       ;the video port with A14 = 0: #FF writes the palette's colour on screen now (the
-PaletteOff      equ #FF77       ;border's), its bits inverted: D0 blue, D1 red, D4 green; D5, D6, D7 their low bits
-PaletteEntry    equ #FF
-ModeEga         equ #A0         ;EGA 320x200 (FnTrdosOut's values: bit 3 QC's turbo)
-ModeZx          equ #A3
-Keep3           equ 4           ;the plugin's pages for QC's pages 3 and 7
-Keep7           equ 5
-Qc3             equ #FF         ;QC's pages for keepMap
-Qc7             equ #FE
+StackRoom       equ 192
+FilePages       equ 4           ;the work pages: the file's part, then
+PageResult      equ FilePages           ;4 of them, ResultLines in each
+PageTools       equ PageResult+4        ;the products and the distances for the choice of the colours
+PagesNeeded     equ PageTools+1
 Off             equ 28          ;a channel's distance from its level shown with the sign
-Field           equ 40          ;a line's bytes in each of the 4 fields: pixels 8n..8n+1 at page 3 #C000, 8n+2..8n+3
-                                ;at page 7 #C000, 8n+4..8n+5 at page 3 #E000, 8n+6..8n+7 at page 7 #E000
+SignLines       equ 8           ;its lines, the screen's last ones
+Machine         equ plugin.MachineAtmVideo|plugin.MachineDirectPaging
 
-headerFlags     equ plugin.FlagCovers|plugin.FlagTurbo
         org plugin.At
-        pluginHeader Size,plugin.KindView,headerFlags,plugin.MachineAtmVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers|plugin.FlagTurbo,Machine,0,PagesNeeded
 Start
         assert Start == plugin.Entry
-        jp BmpStart
+        jp PictureView
+Prepare         equ BmpHead
 
-; Prepare: NC with the video port and pages for QC's two.
-Prepare
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        ret c
-        bit 0,l
-        assert plugin.MachineAtmVideo == 1
-        scf
-        ret z
-        ld a,plugin.ValPages
-        call plugin.Get
+MemoryIn
+        di
+        ret
+MemoryBack
+        ld iy,#5C3A
+        ei
+        ret
+; WorkPage: the work page A at #C000. EgaPlane: the EGA screen's page L, 3 or 7. They keep all but AF
+WorkPage
+        push hl
+        push bc
+        call plugin.PageIn
+        pop bc
+        pop hl
+        ret
+EgaPlane
+        push hl
+        push de
+        push bc
         ld a,l
-        cp Keep7+1
+        call plugin.BankIn
+        pop bc
+        pop de
+        pop hl
         ret
 
-; Show puts the picture on the screen, shows it, then its palette.
-Show
-        ld hl,BmpPalette
-        ld de,values
-colour                          ;each of blue, green, red to the nearest of 0, 85, 170, 255; far's entry 1 when off
-        push de
-        ld de,levels
-        ld bc,0                 ;C the port's bits, B 1 when off
-channel
-        ld a,(hl)
+PictureDecode
+        call PicturePoll        ;the keys are up: one pressed from now on is taken
+        ld hl,BmpRow
+        ld (RowPixels),hl
+        ld hl,(BmpRowBytes)
+        call rowRoom
+        ld a,(BmpBits)
+        cp 4
+        jr nz,decodeSizes
+        ld hl,(BmpRowBytes)     ;a byte for each pixel after the row too
+        ld de,BmpRow
+        ex de,hl
+        add hl,de
+        ld (RowPixels),hl
+        ld hl,(FileWide)
+        add hl,de
         inc hl
-        cp 43
-        jr c,level
-        inc e
-        cp 128
-        jr c,level
-        inc e
-        cp 213
-        jr c,level
-        inc e
-level
-        push hl
-        ld h,a
-        ld a,e
-        and 3
-        or low steps
-        ld l,a
-        ld a,h
-        ld h,high steps
-        sub (hl)
-        jr nc,levelUp
-        neg
-levelUp
-        cp Off+1
-        jr c,levelNear
-        ld b,1
-levelNear
+        call rowRoom
+decodeSizes
+        call ShrinkSizes
+        call pictureKind
+        ld a,(BmpLength+2)
+        or a
+        jr nz,decodeParts
+        call BmpWhole
+        jr c,decodeDamaged
+decodeParts
+        ld a,(flat)
+        or a
+        jr nz,decodeFlat
+        call MakeLevels
+        call MakeTools
+        jr decodeStart
+decodeFlat
+        call flatColours
+        jr c,decodeDamaged
+decodeStart
+        call PicturePoll
+        ld hl,0
+        ret c
+        ex de,hl
+decodeLine
+        ld (lineNumber),de
+        ld bc,(TapAt+2)
+        call BmpTake
+        jr c,decodeDamaged
+        call ShrinkNext
+        ld a,(flat)
+        or a
+        jr nz,lineFlat
+        ld a,(BmpBits)
+        cp 4
+        call z,rowSpread
+        ld a,(PixelBytes)
+        dec a
+        push af
+        call z,SamplePalette
+        pop af
+        call nz,SampleColours
+        ld de,(lineNumber)
+        call EgaLine
+        jr lineDone
+lineFlat
+        call flatLine
+lineDone
+        call PicturePoll
+        ld hl,0
+        ret c
+        ld de,(lineNumber)
+        inc de
+        ld hl,(PictureHigh)
+        or a
+        sbc hl,de
+        jr nz,decodeLine
+        ld a,(flat)
+        or a
+        jp nz,flatEnd
+        call EgaFinish
+        call PicturePoll        ;a key in it
+        ld hl,0
+        ret
+decodeDamaged
+        ld hl,textDamaged
+        scf
+        ret
+; rowRoom: HL the row's bytes; if there is no room for them, PictureDecode's end
+rowRoom
+        ld de,BmpRowMost+1
+        or a
+        sbc hl,de
+        ret c
         pop hl
+        ld hl,textWide
+        scf
+        ret
+textDamaged     db "The picture is damaged.",0
+textWide        db "The picture is too wide.",0
+
+; pictureKind: flat, 1: the pixels keep their colours
+pictureKind
+        ld a,(BmpBits)
+        cp 4
+        ret nz
+        ld hl,(FileWide)
+        ld de,(PictureWide)
+        or a
+        sbc hl,de
+        jr nz,kindSpread
+        ld hl,(FileHigh)
+        ld de,(PictureHigh)
+        sbc hl,de
+        jr nz,kindSpread
+        ld a,1
+        ld (flat),a
+        ret
+kindSpread
+        ld de,numbers
+; spreadTable: spreadLeft and spreadRight: what the 16 bytes at DE, within a page, tell of the left and of the right pixel
+; of the file's byte. Keeps DE
+spreadTable
+        ld hl,spreadLeft
+        ld b,e
+spreadByte
+        ld a,l
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        add a,b
+        ld e,a
         ld a,(de)
-        or c
-        ld c,a
-        ld a,e
-        or 3
-        inc a
-        ld e,a
-        cp low (levels+12)
-        jr nz,channel
-        inc hl
-        ld a,c
-        cpl
-        pop de
-        ld (de),a
-        ld a,e
-        add a,16
-        ld e,a
-        ld a,b
-        ld (de),a               ;far's
-        ld a,e
-        sub 15
-        ld e,a
-        cp low (values+16)
-        jr nz,colour
-        ld hl,Table             ;a file's byte (left pixel in bits 7-4) to EGA's: left in bits 6, 2-0, right 7, 5-3
-table
-        ld a,l
-        rrca
-        rrca
-        rrca
-        rrca
-        and 7
-        ld c,a
-        ld a,l
-        and #80
-        rrca
-        or c
-        ld c,a
-        ld a,l
-        and 7
-        rlca
-        rlca
-        rlca
-        or c
-        ld c,a
-        ld a,l
-        and 8
-        rlca
-        rlca
-        rlca
-        rlca
-        or c
         ld (hl),a
-        ld d,high far           ;FarByte: 1 if either pixel's colour is off
-        ld a,l
-        and 15
-        add a,low far
-        ld e,a
-        ld a,(de)
-        ld c,a
-        ld a,l
-        rrca
-        rrca
-        rrca
-        rrca
-        and 15
-        add a,low far
-        ld e,a
-        ld a,(de)
-        or c
         inc h
+        ld a,l
+        and 15
+        add a,b
+        ld e,a
+        ld a,(de)
         ld (hl),a
         dec h
         inc l
-        jr nz,table
-        ld a,(BmpApprox)        ;the sign if not yet: the lines put look for a colour off
-        or a
-        jr nz,noMarks
-        ld hl,far
-        ld a,(BmpColours)       ;the file's colours alone
-        ld b,a
-        xor a
-anyOff
-        or (hl)
-        inc hl
-        djnz anyOff
-        ld (marking),a
-noMarks
-        xor a
-        call keep
-        call BmpLines
-        ld a,(late)             ;found on the sign's lines: all again with it
-        or a
-        jr z,shown
-        call BmpPlace
-        call BmpLines
-shown
-        ei
-        halt
-        ld a,plugin.FnScreenSecond
-        call plugin.Call
-        ld e,ModeEga
-        call paletteOn
-        ld e,ModeEga
-        jp paletteOff
-
-Hide
-        ei
-        halt
-        ld a,plugin.FnScreenMain
-        call plugin.Call
-        ld hl,values            ;the Spectrum's colours: 0 or 170, bright 0 or 255
-        ld c,0
-spectrum
-        ld a,c
-        and 3
-        ld b,a
-        ld a,c
-        and 4
-        add a,a
-        add a,a
-        or b
-        ld b,a
-        bit 3,c
-        jr z,dim
-        ld a,c
-        rrca
-        rrca
-        rrca
-        and #E0
-        or b
-        ld b,a
-dim
-        ld a,b
-        cpl
-        ld (hl),a
-        inc hl
-        inc c
-        bit 4,c
-        jr z,spectrum
-        ld e,ModeZx
-        call paletteOn
-        ld e,ModeZx
-        call paletteOff
-        ld a,1
-; keep: A 0 QC's pages 3 and 7 to the plugin's, else back. Spoils all.
-keep
-        ld hl,halves
-        ld b,4
-keepHalf
-        push bc
-        push af
-        ld b,(hl)
-        inc hl
-        ld c,(hl)
-        inc hl
-        ld d,(hl)
-        inc hl
-        push hl
-        or a
-        jr z,keepWay
-        ld a,b
-        ld b,c
-        ld c,a
-keepWay
-        push bc
-        push de
-        ld l,b
-        call keepMap
-        pop hl
-        ld l,0
-        push hl
-        ld de,Bounce
-        ld bc,#2000
-        ldir
-        pop de
-        pop bc
-        ld l,c
-        call keepMap
-        ld hl,Bounce
-        ld bc,#2000
-        ldir
-        pop hl
-        pop af
-        pop bc
-        djnz keepHalf
-        ret
-halves
-        db Qc3,Keep3,#C0, Qc3,Keep3,#E0, Qc7,Keep7,#C0, Qc7,Keep7,#E0
-
-; keepMap pages at #C000 QC's page 3 (L Qc3), page 7 (Qc7) or the plugin's page L. Keeps DE, HL with page 3.
-keepMap
-        ld a,l
-        inc a
-        jr z,page3
-        inc a
-        ld a,plugin.FnPage7
-        jr z,keepCall
-        ld a,plugin.FnPage
-keepCall
-        jp plugin.Call
-page3
-        push de
-        push hl
-        ld a,3                  ;the extended ports at their base, the screen shown kept
-        call plugin.BankIn
-        pop hl
-        pop de
-        ret
-        assert Qc3 == #FF && Qc7 == #FE
-
-; paletteOn: the mode E with the palette open, its 16 colours from values, 4 a frame. Spoils all.
-paletteOn
-        ld bc,PaletteOn
-        call videoOut
-        ld hl,values
-        ld e,0
-entry
-        ld a,e
-        and 3
-        jr nz,sameFrame
-        ei
-        halt
-sameFrame
-        ld a,e
-        ld bc,#00FE
-        bit 3,a
-        jr z,border
-        ld c,#F6                ;A3 = 0: the border's bright bit
-border
-        and 7
-        out (c),a
-        ld b,(hl)
-        ld c,PaletteEntry
-        push de
-        push hl
+        jr nz,spreadByte
         ld e,b
-        call videoOut
-        pop hl
-        pop de
-        inc hl
-        inc e
-        bit 4,e
-        jr z,entry
-        xor a
-        out (#FE),a
         ret
-paletteOff
-        ld bc,PaletteOff
-videoOut
-        ld d,0
-        ld a,plugin.FnTrdosOut
-        jp plugin.Call
 
-; LineOut puts Line on the screen's line A; while marking, a colour off found gives the sign. Spoils AF, BC, DE,
-; HL.
-LineOut
-        ld (lineY),a
-        ld l,a
-        ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        ld d,h
-        ld e,l
-        add hl,hl
-        add hl,hl
-        add hl,de
-        ld (offset),hl          ;the line's Field bytes
-        ld l,Qc3
-        call keepMap
-        ld e,0
-        ld a,#C0
-        call field
-        ld e,2
-        ld a,#E0
-        call field
-        ld l,Qc7
-        call keepMap
-        ld e,1
-        ld a,#C0
-        call field
-        ld e,3
-        ld a,#E0
-field                           ;from Line's byte E every fourth through Table to the field at A's high byte
-        ld hl,(offset)
-        add a,h
-        ld h,a
-        ld d,high Line
-        ld b,high Table
-        ld a,(marking)
-        or a
-        jr nz,fieldMark
-fieldByte
-        ld a,(de)
-        ld c,a
-        ld a,(bc)
-        ld (hl),a
-fieldNext
+; rowSpread: a byte for each pixel after the row
+rowSpread
+        ld de,(RowPixels)
+; spreadTo: a byte for each pixel to DE by spreadLeft and spreadRight; an odd row gives one more
+spreadTo
+        ld hl,BmpRow
+        ld bc,(BmpRowBytes)
+        exx
+        ld b,high spreadLeft
+        exx
+spreadNext
+        ld a,(hl)
         inc hl
-        ld a,e
-        add a,4
-        ld e,a
-        cp LineSize
-        jr c,fieldByte
-        ret
-fieldMark                       ;and FarByte's
-        ld a,(de)
+        exx
         ld c,a
         ld a,(bc)
-        ld (hl),a
         inc b
+        exx
+        ld (de),a
+        inc de
+        exx
         ld a,(bc)
         dec b
-        or a
-        jr nz,fieldOff
-        inc hl
-        ld a,e
-        add a,4
-        ld e,a
-        cp LineSize
-        jr c,fieldMark
+        exx
+        ld (de),a
+        inc de
+        dec bc
+        ld a,b
+        or c
+        jr nz,spreadNext
         ret
-fieldOff                        ;the sign from the next line; from the sign's lines, all again
-        xor a
-        ld (marking),a
-        inc a
-        ld (BmpApprox),a
-        ld a,(ScreenHeight)
-        sub 8
+
+; The flat picture. flatColours: the screen's 16 colours are the file's, each the nearest one of the 64; the sign, if a
+; colour that is there is off. Out: CF a read error
+flatColours
+        ld hl,PicturePalette+2*256
+        ld de,Slots
+flatColour
+        push de
+        ld de,0                 ;D 1: off, E the colour, from red to blue
+flatChannel
+        ld a,(hl)
+        call nearestLevel
+        dec h
+        ld a,h
+        cp high PicturePalette-1
+        jr nz,flatChannel
+        ld h,high PicturePalette+2
+        ld a,d
+        ld b,e
+        pop de
         ld c,a
-        ld a,(lineY)
-        cp c
-        jr c,fieldNext
+        ld a,b
+        ld (de),a
+        push hl
+        ld hl,colourOff-Slots
+        add hl,de
+        ld (hl),c
+        pop hl
+        inc de
+        inc l
+        ld a,l
+        cp 16
+        jr nz,flatColour
+        ld a,(Slots)
+        ld (MarginColour),a
+        ld bc,15                ;of two equal ones the first
+flatMap
+        ld hl,Slots
+        add hl,bc
+        ld l,(hl)
+        push bc
+        call MapPut
+        pop bc
+        dec c
+        jp p,flatMap
+        call signWanted
+        ret c
+        ld de,Slots
+        call spreadTable
+        ld hl,pairBytes
+        ld d,high spreadLeft
+flatPair
+        ld e,l
+        ld a,(de)
+        ld c,a
+        ld b,high LeftBits
+        ld a,(bc)
+        ld (hl),a
+        inc d
+        ld a,(de)
+        dec d
+        ld c,a
+        ld b,high RightBits
+        ld a,(bc)
+        or (hl)
+        ld (hl),a
+        inc l
+        jr nz,flatPair
+        ret                     ;(CF 0)
+
+; nearestLevel: the channel A: its nearest level into E's low bits, D 1 if it is more than Off from it. Spoils AF, BC
+nearestLevel
+        ld b,0
+        ld c,a
+        sub 43
+        jr c,levelIs
+        inc b
+        sub 128-43
+        jr c,levelIs
+        inc b
+        sub 213-128
+        jr c,levelIs
+        inc b
+levelIs
+        sla e
+        sla e
+        ld a,e
+        or b
+        ld e,a
+        inc b                   ;the distance: C - 85*B
+        ld a,c
+        jr levelDown
+levelLess
+        sub 85
+levelDown
+        djnz levelLess
+        jr nc,levelFar          ;(CF: SUB's last, the level is over the channel; clear with none)
+        neg
+levelFar
+        cp Off+1
+        ret c
+        ld d,1
+        ret
+
+; signWanted: sign 1 if a pixel of the picture has a colour that is off. Out: CF a read error. Spoils all
+signWanted
+        ld hl,colourOff
+        ld a,(BmpColours)
+        ld b,a
+        xor a
+signAny
+        or (hl)
+        inc hl
+        djnz signAny
+        ret z
+        ld de,colourOff
+        call spreadTable
+        ld bc,0
+signRow
+        push bc
+        call BmpTake
+        pop bc
+        ret c
+        push bc
+        ld hl,BmpRow
+        ld bc,(FileWide)
+        ld d,high spreadLeft
+signPixels
+        ld e,(hl)
+        inc hl
+        ld a,(de)
+        dec bc
+        or a
+        jr nz,signFound
+        or b
+        or c
+        jr z,signRowDone
+        inc d
+        ld a,(de)
+        dec d
+        dec bc
+        or a
+        jr nz,signFound
+        or b
+        or c
+        jr nz,signPixels
+signRowDone
+        pop bc
+        inc bc
+        ld hl,(FileHigh)
+        or a
+        sbc hl,bc
+        jr nz,signRow
+        ret
+signFound
+        pop bc
         ld a,1
-        ld (late),a
-        jr fieldNext
-        assert Field*4 == LineSize && LineSize+3 < 256 && FarByte == Table+256
+        ld (sign),a
+; the palette's brightest colour and its darkest one, a green and a blue a quarter, a red a half
+        ld de,PicturePalette
+        ld bc,#00FF             ;B the brightest's sum, C the darkest's
+signTone
+        ld h,d
+        ld l,e
+        ld a,(hl)
+        inc h
+        add a,(hl)
+        rra
+        srl a
+        inc h
+        ld h,(hl)
+        srl h
+        add a,h
+        ld hl,Slots
+        push af
+        ld a,l
+        add a,e
+        ld l,a
+        pop af
+        cp b
+        jr c,signNotBright
+        ld b,a
+        ld h,high Slots
+        ld h,(hl)
+        push af
+        ld a,h
+        ld (signBright),a
+        pop af
+        ld h,high Slots
+signNotBright
+        cp c
+        jr nc,signNotDark
+        ld c,a
+        ld a,(hl)
+        ld (signDark),a
+signNotDark
+        inc e
+        ld a,(BmpColours)
+        cp e
+        jr nz,signTone
+        or a
+        ret
+        assert high Slots == high (Slots+15)
 
-        include "../common/bmp.asm"
-ScreenWidth     dw 320
-ScreenHeight    dw 200
-offset          dw 0
-marking         db 0            ;1: the lines put look for a colour off
-late            db 0            ;1: found on the sign's lines
-lineY           db 0
-        align 4
-        if ($ & #FF) > 256-48   ;levels..far in one page
-        align 256
-        endif
-levels                          ;each channel's bits by its level 0..3: blue, green, red
-        db 0,#20,#01,#21, 0,#80,#10,#90, 0,#40,#02,#42
-steps           db 0,85,170,255 ;the levels' values
-values          ds 16           ;the palette's 16 colours, the port's bytes
-far             ds 16           ;1: the colour off
-        assert high levels == high (far+15)
+; flatLine: the row at BmpRow is the picture's line lineNumber
+flatLine
+        ld a,(lineNumber)
+        ld (LineNow),a
+        or a
+        call z,flatFirst
+        ld hl,PictureTop
+        ld a,(LineNow)
+        add a,(hl)
+        ld c,a
+flatFast equ $+1                ;0: a pair of the file's pixels isn't a pair of the screen's
+        ld a,0
+        or a
+        jr z,flatSlow
+        ld a,(sign)
+        or a
+        ld a,c
+        jr z,flatPairs
+        cp ScreenHigh-SignLines
+        jr nc,flatSlow
+; flatPairs: the row's bytes to the screen's line A
+flatPairs
+        call LinePlace
+        ex de,hl
+flatFrom equ $+1                ;the left margin is before the row, at its page's end
+        ld hl,BmpRow
+        ld b,high pairBytes
+        ld c,3
+        call pairPage
+        inc l
+        ld c,7
+        call pairPage
+        jr flatShow
+flatSlow
+        ld de,(LineLeft)
+        call spreadTo
+        ld a,(FileWide)         ;an odd row's one more
+        rra
+        jr nc,flatDraw
+        dec de
+        ld a,(MarginColour)
+        ld (de),a
+flatDraw
+        ld hl,PictureTop
+        ld a,(LineNow)
+        add a,(hl)
+        call signDraw
+flatShow
+        ld a,(PictureOn)
+        or a
+        ret nz
+        jp FirstShown
+
+; flatFirst: before the first line, that is at BmpRow
+flatFirst
+        call FirstLine
+        ld a,(FileWide)
+        rra
+        ret c
+        ld a,1
+        ld (flatFast),a
+        ld a,(PictureLeft)      ;(even, 160 at most)
+        rrca
+        neg
+        ld (flatFrom),a
+        ld hl,(BmpRowBytes)     ;the margins are the row's page after it, of colour 0
+        ld h,high BmpRow
+flatMargin
+        ld (hl),0
+        inc l
+        jr nz,flatMargin
+        ret
+; pairPage: the page C: the pairs of pixels from HL on, every second one. Keeps B, DE, HL
+pairPage
+        push hl
+        ld l,c
+        call EgaPlane
+        pop hl
+        push hl
+        push de
+        call pairField
+        pop de
+        pop hl
+        push hl
+        push de
+        set 5,d
+        inc l
+        inc l
+        call pairField
+        pop de
+        pop hl
+        ret
+pairField
+        ld a,Field/8
+pairNext
+        ex af,af'
+        dup 8
+        ld c,(hl)
+        ld a,(bc)
+        ld (de),a
+        inc de
+        inc l
+        inc l
+        inc l
+        inc l
+        edup
+        ex af,af'
+        dec a
+        jp nz,pairNext
+        ret
+        assert low BmpRow == 0 && low pairBytes == 0 && low LeftBits == 0 && BmpRowMost >= 256
+
+; flatEnd: the sign's lines under the picture
+flatEnd
+        call flatShow
+        ld a,(sign)
+        or a
+        ret z
+        ld hl,LineColours
+        ld de,LineColours+1
+        ld bc,ScreenWide-1
+        ld a,(MarginColour)
+        ld (hl),a
+        ldir
+        ld a,(PictureHigh)
+        ld hl,PictureTop
+        add a,(hl)
+        cp ScreenHigh-SignLines
+        jr nc,flatUnder
+        ld a,ScreenHigh-SignLines
+flatUnder
+        cp ScreenHigh
+        jr nc,flatOver
+        push af
+        call signDraw
+        pop af
+        inc a
+        jr flatUnder
+flatOver
+        or a
+        ret
+
+; signDraw: LineColours to the screen's line A, with the sign if it is wanted there
+signDraw
+        ld c,a
+        ld a,(sign)
+        or a
+        jr z,signNone
+        ld a,c
+        sub ScreenHigh-SignLines
+        jr c,signNone
+        add a,low ApproxPixels
+        ld l,a
+        ld h,high ApproxPixels
+        ld d,(hl)
+        ld hl,LineColours+ScreenWide-8
+        ld b,8
+signPixel
+        ld a,(signDark)
+        sla d
+        jr nc,signPut
+        ld a,(signBright)
+signPut
+        ld (hl),a
+        inc hl
+        djnz signPixel
+signNone
+        ld a,c
+        jp DrawAt
+
+flat            db 0            ;1: the pixels keep their colours
+sign            db 0            ;1: the sign is wanted
+signBright      db 0            ;its colours
+signDark        db 0
+lineNumber      dw 0
+RowPixels       dw 0
+        align 16
+numbers         db 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+colourOff       ds 16           ;1: the colour is off
+
+        include "../common/approx.asm"
+        include "../common/slideshow.asm"
+        include "../common/fast-move.asm"
+        include "../common/bmp-file.asm"
+        include "../common/shrink.asm"
+        include "../common/ega64.asm"
+        include "../common/picture.asm"
+        include "../common/ega-screen.asm"
+bmpWait         equ PictureWait ;as the other BMP viewers call it
 Image
-Line            equ (Image+255)&#FF00
-Table           equ Line+256
-FarByte         equ Table+256   ;a file's byte: 1 if either pixel's colour is off
-Bounce          equ FarByte+256 ;8K
-Size            equ Bounce+#2000+StackRoom-plugin.At
-
+Levels          equ (Image+255)&#FF00   ;3 pages
+Records         equ Levels+3*256        ;192 bytes
+LineColours     equ Records+192         ;and the tables by the colour after it
+PictureLine     equ Records+#380
+PicturePalette  equ Records+#800
+PictureTaps     equ PicturePalette+3*256
+spreadLeft      equ PictureTaps+#300    ;by the file's byte
+spreadRight     equ spreadLeft+256
+BmpRow          equ spreadRight+256
+pairBytes       equ Levels              ;by the file's byte: the screen's; the flat picture has no Levels
+Size            equ plugin.SizeMost
+BmpRowMost      equ plugin.At+Size-StackRoom-BmpRow
+        assert PictureLine+ScreenWide*3 <= PicturePalette && PictureTaps+ScreenWide*2 <= spreadLeft
+ display "size ",/d,Size,", file ",/d,Image-plugin.At,", a row to ",/d,BmpRowMost
         savebin "VIEWBMA",plugin.At,Image-plugin.At
         endmodule

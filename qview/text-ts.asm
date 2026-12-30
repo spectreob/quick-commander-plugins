@@ -1,6 +1,7 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
 ; TS-Conf native text, with the file window returned after each screen access.
+
 tsTextPage      equ #F6
 tsFontPage      equ tsTextPage^1
 tsPagePort      equ #13AF
@@ -16,19 +17,16 @@ tsTop           db 0
 tsSavedPage     db 0
 tsPending       db 0            ;tsTop's move not yet shown: 1, -1 (a row), infoRow+1 (a screen)
 tsRowWaiting    db 0            ;the new bottom row waits for the offset
-tsPointerSkip   db 0
+tsFontLoaded    db 0
 
-tsPrepare
-        ld a,plugin.ValMachineCaps
-        call plugin.Get
-        ret c
-        bit 4,l
-        scf
-        ret z
-        or a
-        ret
+        include "text-late.asm"
 
 tsLoadFont
+        ld hl,tsFontLoaded
+        ld a,(hl)
+        or a
+        ret nz                  ;a file opened again: the font's place has other data
+        inc (hl)
         ld a,tsFontPage
         call tsMap
         ld de,Window
@@ -45,6 +43,10 @@ tsFontRaster
         jr nz,tsFontRaster
         inc c
         jr nz,tsFontGlyph
+        ld hl,mouseCellShape
+        ld de,Window+8*MouseCellGlyph
+        ld bc,16
+        ldir
         jp tsRestorePage
 
 wideOn
@@ -108,28 +110,22 @@ TxtExit
         ldir
         call tsRestorePage
 tsExit
+        call LatePut
         pop af
         jp plugin.Exit
 
+; Slow calls. The text stays on; QC shows the Spectrum's black screen itself for a question on a disk error.
 TxtRead
         push hl
         ld hl,plugin.Call
         jr tsSlow
 TxtPut
+        call LateKeep
         push hl
         ld hl,plugin.Put
 tsSlow
         ld (tsInvoke),hl
         pop hl
-        push af
-        push bc
-        push de
-        ld a,(tsActive)
-        or a
-        call nz,tsHide
-        pop de
-        pop bc
-        pop af
 tsInvoke equ $+1
         call plugin.Call
         push af
@@ -137,6 +133,9 @@ tsInvoke equ $+1
         push de
         push hl
         ld a,(tsActive)
+        or a
+        jr z,tsSlowBack
+        ld a,(#5AE0)            ;a question colours line 23
         or a
         jr z,tsSlowBack
         call tsBlankZx
@@ -404,28 +403,42 @@ tsPrintChar
         djnz tsPrintNext
         jp tsRestorePage
 
-; Drawn before waitInput's HALT, erased after it: not drawn (nor erased) while a scroll waits for tsFlip.
-MousePointer
-        ld a,(MouseVisible)
-        or a
-        ret z
-        ld hl,tsPointerSkip
-        ld a,(hl)
-        or a
-        ld (hl),0
-        ret nz
-        ld a,(tsPending)
-        or a
-        jr z,tsPointerXor
-        inc (hl)
-        ret
-tsPointerXor
-        call wideMouseCoords
-        call tsCell
-        set 7,l
-        ld a,(hl)
-        xor #77
-        ld (hl),a
-        jp tsRestorePage
+MouseCellColumns equ textColumns
+MouseCellGlyph  equ 0           ;the text renderer treats this code as a control
+MouseCellEnd    equ tsRestorePage
+MouseCellMap
+        ld a,tsTextPage
+        jp tsMap
+MouseCellAddress
+        ld a,(tsTop)
+        ld hl,tsPending
+        sub (hl)                ;the ring offset on display until tsFlip
+        add a,d
+        and 63
+        or high Window
+        ld h,a
+        ld l,e
+        jr MouseCellMap
+
+; Two character codes represent the eight ink rows at double width.
+        macro MouseGlyphRow ink,keep
+        if ink != 0
+MouseGlyphBits = 0
+        dup 4,ArrowInkDot
+        if (ink & (#80>>(ArrowInkDot+MouseGlyphHalf))) != 0
+MouseGlyphBits = MouseGlyphBits | (#C0>>(2*ArrowInkDot))
+        endif
+        edup
+        db MouseGlyphBits
+        endif
+        endm
+        macro MouseCellShapeData
+mouseCellShape
+        dup 2,ArrowGlyphPart
+MouseGlyphHalf = 4*ArrowGlyphPart
+        MouseArrowRows MouseGlyphRow
+        edup
+        assert $-mouseCellShape == 16
+        endm
 
         include "../qviewgmx/font.asm"

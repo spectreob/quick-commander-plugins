@@ -20,7 +20,7 @@ StackRoom       equ 96          ;the view's calls, QC's fast and slow functions,
 Module          equ #C000       ;the module, the first of TurboSound's two
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,0,0,0
+        pluginHeader Size,plugin.KindPlay,0,0,0,0
         module sqt
 Start
         assert Start == plugin.Entry

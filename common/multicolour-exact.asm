@@ -31,9 +31,11 @@ ExactPrepare
         ld (exactBeam),a
         call exactWindow
         ret z                   ;no line's attributes change in a cell: the near picture is the picture
+        picture_speed plugin.TurboExact
         call ExactMeasure
         push af
         call ExactOff
+        picture_speed plugin.TurboStartup
         pop af
         ld a,1
         ret c                   ;not a Pentagon's frame
@@ -49,7 +51,15 @@ ExactPrepare
         or l
         ret
 
-; ExactOn sets IM 2 for ExactFrame (none without the frame code). Spoils AF.
+; ExactSpeed selects 3.5 MHz before displaying the prepared raster.
+ExactSpeed
+        ld a,(exactBeam)
+        or a
+        ret z
+        picture_speed plugin.TurboExact
+        ret
+
+; ExactOn sets IM 2 for ExactFrame. Returns Z if there is no frame code. Spoils AF.
 ExactOn
         ld a,(exactBeam)
         or a

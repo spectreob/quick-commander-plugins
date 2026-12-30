@@ -45,10 +45,7 @@ firstWindow
         ldir
         ld a,#C0
         ld (image+AyMixer),a
-        ld bc,ports.AyRegister
-        ld a,#FF
-        out (c),a               ;the first chip on a TurboSound
-        call restoreOutput
+        call restoreOutput      ;play and mute on the chip already selected
         ld d,AyEnvelopeShape
         ld e,0
         call writePort
@@ -202,6 +199,7 @@ readBlock
         push hl
         push bc
         call Mute
+        call RecheckSource
         pop bc
         pop hl
         ld d,0

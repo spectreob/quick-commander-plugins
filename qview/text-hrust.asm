@@ -58,7 +58,6 @@ hrDecode
         ld hl,(Window+6)
         ld de,8
         add hl,de
-        jp c,Broken
         call hrInputLength
         ld hl,(Window+4)
         ld a,(Window+3)
@@ -76,6 +75,7 @@ hrustOne
         cp "i"
         jp z,Broken
         ld hl,(Window+4)
+        or a                    ;Hrust 1 includes its header in the length
         call hrInputLength
         ld hl,(Window+2)
         ld de,Window+6
@@ -105,9 +105,12 @@ hrStoreNext
         jp hrReady
 
 hrInputLength
-        ld a,(ix+plugin.BlockLength+2)
-        or a
-        jr nz,hrInputValid
+        ld a,0
+        adc a,0                 ;Hrust 2's length plus its header can reach #10007
+        ld (hrInputHigh),a
+        cp (ix+plugin.BlockLength+2)
+        jr c,hrInputValid
+        jp nz,Broken
         ld c,(ix+plugin.BlockLength)
         ld b,(ix+plugin.BlockLength+1)
         or a
@@ -117,7 +120,7 @@ hrInputLength
 hrInputFits
         add hl,bc
 hrInputValid
-        ld a,h
+        or h
         or l
         jp z,Broken
         ld (hrBlockLength),hl
@@ -176,12 +179,16 @@ hrPacked
         pop hl
         push hl
         push hl
+        ld a,(hrInputHigh)
+        or a
+        jr nz,hrPackedTail
         ld de,-Window+lastBytes
         add hl,de
         ld bc,(hrBlockLength)
         or a
         sbc hl,bc
         jp nc,Broken
+hrPackedTail
         pop hl
         ld de,lastData
         ld bc,lastBytes
@@ -203,11 +210,14 @@ hrPacked
 hrOpen
         ld hl,(hrBlockLength)
         ld (BytesLeft),hl
-        ld de,hrInputWhole
+        ld a,(hrInputHigh)
         or a
+        jr nz,hrOpenStream
+        ld de,hrInputWhole
         sbc hl,de
         jr c,hrCopyInput
         jr z,hrCopyInput
+hrOpenStream
         ld hl,0
         ld (hrInputBlock),hl
         call Refill
@@ -286,11 +296,18 @@ hrReadStream
         push hl
         exx
         ld hl,(BytesLeft)
+        ld bc,hrInputSize
+        ld a,(hrInputHigh)
+        or a
+        jr z,hrReadShort
+        xor a
+        ld (hrInputHigh),a       ;the first 512 bytes bring the rest below 64 KiB
+        sbc hl,bc
+        jr hrReadCount
+hrReadShort
         ld a,h
         or l
         jp z,Broken
-        ld bc,hrInputSize
-        or a
         sbc hl,bc
         jr nc,hrReadCount
         add hl,bc
@@ -307,7 +324,7 @@ hrReadCount
         call nz,hrSaveShadow
         ld a,plugin.FnRead
         call TxtRead
-        jp c,Broken
+        jp c,hrReadFailed
         ld a,(hrOutPage)
         or a
         call nz,hrRestoreShadow
@@ -315,7 +332,7 @@ hrReadCount
         pop hl
         or a
         sbc hl,bc
-        jp nz,Broken
+        jp nz,hrReadFailed
         ld hl,ZxInput
         add hl,bc
         ld (InputEnd),hl
@@ -561,10 +578,18 @@ hrShadowDone
         pop hl
         ret
 
-Broken
+hrReadFailed
         ld sp,(hrCaller)
         ld ix,(hrSavedIx)
         jp failedRead
+
+Broken
+        ld sp,(hrCaller)
+        ld ix,(hrSavedIx)
+        ld hl,msgHrustBroken
+        jp showDecodeError
+msgHrustBroken
+        db "Cannot decode Hrust","."+#80
 
 hrSavedIx       dw 0
 hrCaller        dw 0
@@ -574,6 +599,7 @@ hrOutPage       db 0
 hrMappedPage    db 0
 hrBuffered      db 0
 hrInputBlock    dw 0
+hrInputHigh     db 0
 hrBlockLength   dw 0
 hrDistance      dw 0
 hrMatchPage     db 0

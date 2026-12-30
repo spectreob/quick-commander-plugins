@@ -153,7 +153,7 @@ func TestKitFxmRestart(tt *testing.T) {
 		regs = append(regs, [14]byte(h.M.AY[0].Regs[:14]))
 		switch len(regs) {
 		case 100:
-			bar = h.M.Bytes(0x51B8, 8) // line 21's second pixel line, cells 24..31
+			bar = h.M.Bytes(0x51BA, 6) // line 21's second pixel line, cells 26..31
 			h.Key('b')
 		case 140:
 			h.Key('x')
@@ -162,7 +162,7 @@ func TestKitFxmRestart(tt *testing.T) {
 	assert.NoError(tt, h.Run(400))
 	require.GreaterOrEqual(tt, len(regs), 140)
 	assert.Equal(tt, byte(31), regs[99][6], "the noise before b")
-	assert.Equal(tt, make([]byte, 8), bar, "no position bar")
+	assert.Equal(tt, make([]byte, 6), bar, "no position bar")
 	for k := range 30 {
 		assert.Equal(tt, regs[k], regs[100+k], "frame %d from the start and after b", k)
 	}
@@ -237,5 +237,42 @@ func TestKitFxmNotMine(tt *testing.T) {
 		{"channel B's rows before the module", far, false},
 	} {
 		testkit.Declined(tt, "SONG.FXM", c.file, "SYS/QC/PLUGINS/MENU.INI", []byte("PLAYFXM:fxm\r\n"), "SYS/QC/PLUGINS/PLAYFXM", testkit.Plugin(tt, "PLAYFXM"))
+	}
+}
+
+// A damaged module whose jumps, calls or returns lead round with no note plays on and its view still ends.
+func TestKitFxmRound(tt *testing.T) {
+	const at = 0x9200
+	word := func(v int) []byte { return binary.LittleEndian.AppendUint16(nil, uint16(v)) }
+	module := func(rows ...byte) []byte { // the three channels at the rows given
+		return fxmFile(at, slices.Concat(word(at+6), word(at+6), word(at+6), rows))
+	}
+	const row, tail = at + 6, at + 6 + 8 // past the rows of a note: its sample or ornament
+	for _, c := range []struct {
+		name string
+		file []byte
+	}{
+		{"a jump", module(slices.Concat([]byte{0x80}, word(row))...)},
+		{"a call", module(slices.Concat([]byte{0x81}, word(row))...)},
+		{"a return", module(0x89, 0x89, 0x89, 0x89, 0x80, row&0xFF, row>>8)},
+		{"a loop's end", module(0x83, 0x80, row&0xFF, row>>8)},
+		{"a sample", module(slices.Concat([]byte{0x87}, word(tail), []byte{40, 9, 40, 9, 0},
+			[]byte{15, 1, 0x80}, word(tail+2))...)},
+		{"an ornament", module(slices.Concat([]byte{0x86}, word(tail), []byte{40, 9, 40, 9, 0}, []byte{0x80}, word(tail))...)},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.FXM", c.file, "SYS/QC/PLUGINS/MENU.INI",
+				[]byte("PLAYFXM:fxm\r\n"), "SYS/QC/PLUGINS/PLAYFXM", testkit.Plugin(tt, "PLAYFXM"))
+			require.NoError(tt, h.Run(100))
+			for range 10 {
+				if h.Reason >= 0 {
+					break
+				}
+				h.Key(testkit.KeyEdit)
+				require.NoError(tt, h.Run(50))
+			}
+			assert.Equal(tt, testkit.ReasonEnd, h.Reason)
+			assert.Empty(tt, h.Broken)
+		})
 	}
 }

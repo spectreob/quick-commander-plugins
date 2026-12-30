@@ -6,7 +6,7 @@
         module xas
 
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,0,0,0
+        pluginHeader Size,plugin.KindConvert,0,0,0,0
 Start
         call IdentifyXas
         jp nc,ListingNotMine

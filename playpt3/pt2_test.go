@@ -1,7 +1,6 @@
 // Tests for the player (player.asm, PTSPlay) on PT2 modules (setup's bit 1, as Find tells by findStructure), built here
 // (pt2Module) for the tables, the bytes of the tracks, the samples and the ornaments, the positions.
-// The format: Docs/ProTracker/PT2Docs/PT2.TXT (PRO TRACKER 2.101 by GDC: the compiled module, the bytes of a channel,
-// the player with its tables).
+// PT2.TXT in Sergey Bulba's PT2Docs describes GDC's Pro Tracker 2.101 compiled module, channels and player.
 package playpt3
 
 import (

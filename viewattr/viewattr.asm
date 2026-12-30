@@ -17,7 +17,7 @@ FileSize        equ 768
 StackRoom       equ 64          ;our calls and the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockLength+2) ;its length alone (768: a link of an extension may send another file)
@@ -48,19 +48,22 @@ checker
         call slideshow.Start
         call slideshow.Once
         call nz,swapIcon
+waitIn
+        call slideshow.WaitPageIn
 waitFrame
         ei
         halt
         call slideshow.RawKey
         jr z,noKey
+        call slideshow.WaitPageOut
         cp "l"
         jp nz,slideshow.ExitKey
         call slideshow.Toggle
         call swapIcon
-        jr waitFrame
+        jr waitIn
 noKey
         call slideshow.Expired
-        jr nc,waitFrame
+        jr nc,waitIn
         ld a,13
         jp slideshow.ExitKey
 notMine

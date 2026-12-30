@@ -41,3 +41,18 @@ func TestKitSpecSCIITruncated(tt *testing.T) {
 	require.Equal(tt, testkit.ReasonNotMine, h.Reason)
 	require.True(tt, bytes.Equal(program, h.Paged(len(program))))
 }
+
+func TestKitSpecSCIIWindow(tt *testing.T) {
+	for _, size := range []int{0x4000, 0x4001} {
+		h := testkit.Start(tt, testkit.Spectrum128, false, "PICTURE.SPE", bytes.Repeat([]byte{'A'}, size),
+			"SYS/QC/PLUGINS/MENU.INI", []byte("VIEWSCI:spe\r\n"), "SYS/QC/PLUGINS/VIEWSCI", testkit.Plugin(tt, "VIEWSCI"))
+		require.NoError(tt, h.Run(500))
+		if size == 0x4000 {
+			require.Equal(tt, testkit.ReasonAs, h.Reason)
+			require.Equal(tt, "SCR", h.AsExt)
+			require.Equal(tt, 6912, h.AsLength)
+		} else {
+			require.Equal(tt, testkit.ReasonNotMine, h.Reason)
+		}
+	}
+}

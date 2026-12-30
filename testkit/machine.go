@@ -9,7 +9,7 @@ import (
 )
 
 // Machine is the plugins' tests' Spectrum, made for them alone (no package of QC's: the plugins' kit tests itself):
-// 128K's memory, the 48 BASIC's ROM at #0000 (or a stub of its interrupt), RAM page 5 at #4000, 2 at #8000 and Slot's
+// 128K's memory, the 48 BASIC's ROM at #0000 (or a stub), RAM page 5 at #4000, 2 at #8000 and Slot's
 // at #C000 (the host pages it: plugins don't write #7FFD), the main screen page 5's, the second page 7's; a frame
 // every 71 680 T-states (a Pentagon's), its interrupt 32 of them long; one AY or two (TurboSound: #FE, #FF to the
 // register port choose them), the keyboard's half-rows and a Kempston mouse. Traps run Go at an address before its
@@ -18,6 +18,7 @@ type Machine struct {
 	ROM          [0x4000]byte
 	RAM          [][0x4000]byte // RAM's pages: 8, more for a plugin's pages past 128K
 	Slot         int            // the page at #C000
+	Windows      [2]int         // RAM's pages at #0000 and #4000 by a pager with windows, 0: the ROM and page 5
 	SecondScreen bool           // page 7's screen shown (FnScreenSecond)
 	TurboSound   bool
 	NoInterrupts bool  // no frames\' interrupts (a routine run alone, as asmtest\'s machine with no video)
@@ -46,8 +47,8 @@ type Machine struct {
 }
 
 // Mouse is a Kempston mouse's state: its ports #FBDF X, #FFDF Y, #FADF the buttons (bit 0 the right one, 1 the left,
-// 2 the third: 0 pressed at the port).
-type Mouse struct{ X, Y, Buttons byte }
+// 2 the third: 0 pressed at the port), with the wheel counter in bits 4–7.
+type Mouse struct{ X, Y, Buttons, Wheel byte }
 
 // AY is an AY's state: its registers as written (R13 its 4 bits, as the AY keeps them), the one chosen, the writes in
 // order.
@@ -74,14 +75,32 @@ const (
 // ErrStopped is Run's end by Stop.
 var ErrStopped = errors.New("stopped")
 
-// NewMachine is a Machine of pages RAM pages (8 at least), page 0 at #C000, the ROM rom (48K BASIC's 16K; nil: a stub,
-// zeros but its interrupt at #38: FRAMES counted, EI, RET), IM 1 and the interrupts off.
+// NewMachine starts with at least eight RAM pages, page 0 at #C000, IM 1 and interrupts off.
+// A nil ROM uses stubs for the interrupt and bitmap address calculation.
 func NewMachine(pages int, rom []byte) *Machine {
 	m := &Machine{RAM: make([][0x4000]byte, max(pages, 8)), Traps: map[uint16]func(*Machine){}}
 	if rom != nil {
 		copy(m.ROM[:], rom)
 	} else {
 		copy(m.ROM[0x38:], []byte{0xE5, 0x2A, 0x78, 0x5C, 0x23, 0x22, 0x78, 0x5C, 0xE1, 0xFB, 0xC9}) // PUSH HL: FRAMES+1: POP HL: EI: RET
+		m.Traps[0x22B0] = func(m *Machine) {
+			// PIXEL-ADD after the bounds check: A is the row, C the pixel column.
+			s := m.State()
+			y, x := s.AF>>8, s.BC&0xFF
+			s.HL = PixelLine(int(y)) | x>>3
+			s.BC = y<<8 | x
+			shift := byte(x & 7)
+			flags := byte(0x10) // H from AND 7.
+			if shift == 0 {
+				flags |= 0x40
+			}
+			if bits.OnesCount8(shift)%2 == 0 {
+				flags |= 4
+			}
+			s.AF = uint16(shift)<<8 | uint16(flags)
+			m.SetState(s)
+			m.Ret()
+		}
 	}
 	m.cpu = z80.New(bus{m})
 	m.FrameLength = FrameTicks
@@ -93,8 +112,14 @@ func NewMachine(pages int, rom []byte) *Machine {
 func (m *Machine) page(addr uint16) (*[0x4000]byte, uint16) {
 	switch addr >> 14 {
 	case 0:
+		if n := m.Windows[0]; n != 0 {
+			return &m.RAM[n], addr
+		}
 		return nil, addr
 	case 1:
+		if n := m.Windows[1]; n != 0 {
+			return &m.RAM[n], addr & 0x3FFF
+		}
 		return &m.RAM[5], addr & 0x3FFF
 	case 2:
 		return &m.RAM[2], addr & 0x3FFF
@@ -258,7 +283,7 @@ func (b bus) MemWrite(addr uint16, v byte) {
 	if b.m.Mem != nil {
 		b.m.Mem(addr, true)
 	}
-	if addr < 0x4000 {
+	if addr < 0x4000 && b.m.Windows[0] == 0 {
 		return
 	}
 	if b.m.OnWrite != nil {
@@ -289,7 +314,7 @@ func (b bus) IORead(port uint16) byte {
 	case port&0xC002 == 0xC000: // the AY's register
 		return m.AY[m.chip].Regs[m.AY[m.chip].Reg&15]
 	case m.Mouse != nil && port == 0xFADF:
-		return ^m.Mouse.Buttons | 0xF8
+		return ^m.Mouse.Buttons&7 | 8 | m.Mouse.Wheel<<4
 	case m.Mouse != nil && port == 0xFBDF:
 		return m.Mouse.X
 	case m.Mouse != nil && port == 0xFFDF:

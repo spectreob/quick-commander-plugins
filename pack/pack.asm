@@ -1,6 +1,9 @@
 ; SPDX-License-Identifier: MIT AND BSD-3-Clause (see LICENSE and ../unzx0/LICENSE)
         device ZXSPECTRUM128
         include "../plugin.asm"
+        include "../common/convert-target.asm"
+        define GUARD_KEPT
+        include "../common/page-guard.asm"
         define PACK_PLUGIN
         define PACK_CALLER
 
@@ -16,7 +19,7 @@ PixelLine      equ #100
         endmodule
 
         org plugin.At
-        pluginHeader pk.Size,plugin.KindConvert,plugin.FlagTurbo,plugin.MachineDirectPaging,0
+        pluginHeader pk.Size,plugin.KindConvert,plugin.FlagTurbo,plugin.MachineDirectPaging,0,0
         jp pk.Start
 
         ; Save the packer's alternate registers across QC's slow calls.
@@ -44,62 +47,20 @@ PixelLine      equ #100
         module pk
 BufferAt        equ #9100
 ReadSize        equ #800
-Start
-        ld a,plugin.ValPages
-        call plugin.Get
-        ld a,l
-        ld (workingPages),a
-        cp 2
-        ld hl,memoryText
-        jp c,failedText
-        ld a,0
-        jr z,ringReady
-        ld a,2                  ;keep the first 16K on page 0 as the initial staging block
-ringReady
-        ld (ringPage),a
-        ld a,(ix+plugin.BlockExtension)
-        and #DF
-        cp "Z"
-        jr nz,ordinaryFile
-        ld a,(ix+plugin.BlockExtension+1)
-        and #DF
-        cp "X"
-        jr nz,ordinaryFile
-        ld a,(ix+plugin.BlockExtension+2)
-        cp "0"
-        ld hl,packedText
-        jp z,failedText
-ordinaryFile
-        ld l,(ix+plugin.BlockLength)
-        ld h,(ix+plugin.BlockLength+1)
-        ld a,(ix+plugin.BlockLength+2)
-        cp #FF
-        ld de,tooLongText
-        jp z,invalidFile
-        ld (zx0.PackLengthHigh),a
-        or h
-        or l
-        ld de,emptyText
-        jp z,invalidFile
-        ld (length),hl
-        jp nameOutput
-created
-        call savefile.StopHint
-        ld a,(ringPage)
-        ld h,1
-        ld l,a
-        ld (zx0.PackPorts),hl
-        ld hl,#FFFF
-        ld (zx0.PackSpace),hl
-        ld hl,(length)
-        call zx0.Pack
+ReadPoolSectors equ 26
+tailFirstPage   equ 4                 ;page 3 is the output batch
+packed
         jr nc,publish
         ld hl,tooLongText
         cp zx0.PackNoSpace
         jr z,failedText
         cp zx0.PackStopped
-        jr nz,failed
+        jr nz,transportError
+GuardFailed
+        ld hl,GuardText
+        jr failureShown
 stopped
+        call GuardAsked
         xor a
         jp plugin.Exit
 publish
@@ -113,22 +74,34 @@ publish
         jr nz,stopped
         ld de,0
         ld a,plugin.FnClose
+        call GuardAsked
         call plugin.Call
-        jr c,failed
-        xor a
-        jp plugin.Exit
-badTarget
-        ld hl,badOutput
-        jr failedText
-
+        jr nc,stopped
+        jr failed
+; The packer's work overwrites the code past PackHeld: a failure of it is told from here.
+transportError                  ;A the host's error of the read or the write that failed
+transportCode equ $+1
+        ld a,0
+failed
+        cp plugin.ErrWrite
+        jr nz,failedExit
+        ld de,writeText
 invalidFile
         ex de,hl
 failedText
+        call GuardAsked
+failureShown
         ld a,plugin.ValError
         call plugin.Put
-failed
+failedExit
+        call GuardAsked
         ld a,plugin.ReasonError
         jp plugin.Exit
+
+GuardPage       equ 8                   ;past the pages of the input read ahead
+GuardPanels     equ savefile.Panels
+GuardBuffer     equ zx0.ScratchEnd-512  ;a sector read again is copied there after the call
+        guardCheckCode
 
 ; Select one of the two working pages while preserving the parse state.
 Map
@@ -185,7 +158,7 @@ readCacheMiss
         call syncPage
         call readPlace
         ld a,plugin.FnRead
-        call plugin.Call
+        call GuardCall
         restoreWork
         jp c,transportFailed
         ld a,c
@@ -267,21 +240,21 @@ callWrite
 writePage equ $+1
         ld d,0
         ld a,plugin.FnWrite
-        call plugin.Call
+        call GuardCall
         restoreWork
         pop bc
         jp c,transportFailed
         di
         ret
 transportFailed
+        ld (transportCode),a
         ld e,zx0.PackFailed
         jp zx0.PackAbort
 
 length          dw 0
 nextSector      dw 0
-memoryText      db "Not enough memory: needs 256K or esxDOS.",0
 tooLongText     db "Too long.",0
-packedText      db "A .ZX0 file: not packed again.",0
+writeText       db "The disk failed.",0
         endmodule
 
         module zx0
@@ -290,6 +263,37 @@ PackWrite       equ pk.Write
         endmodule
         include "../unzx0/pack.asm"
         module pk
+readTail
+        ld a,(tailLoaded)
+        or a
+        ret nz
+        keepWork
+        ld hl,64
+        ld bc,(tailBytes)
+        ld de,tailFirstPage<<8
+        ld a,plugin.FnRead
+        call GuardCall
+        restoreWork
+        jp c,transportFailed
+        ld a,#FF
+        ld (currentPage),a      ;the last destination page is selected
+        ld (tailLoaded),a
+        di
+        ret
+bulkSlot
+        ld a,l
+        rlca
+        rlca
+        or a
+        jr z,bulkPage
+        add a,tailFirstPage-1
+bulkPage
+        ld (stagedPage),a
+        jp z,stagedCopy
+        call readTail
+        jp stagedCopy
+tailBytes       dw 0
+tailLoaded      db 0
         assert $ <= zx0.PackHeld
         assert BufferAt+zx0.OutSectors*256 <= #A300
         ; Startup runs before the sector with pending output bits can use this space.
@@ -337,9 +341,7 @@ typeReady
 typeSet
         ld (name+11),a
         ld (name+13),a
-        xor a
-        call savefile.Target
-        jp c,badTarget
+        checkConvertTarget failedText
         push af
         cp plugin.PanelFolder
         jr nz,defaultReady
@@ -348,6 +350,7 @@ typeSet
         ld a,"0"
         ld (name+11),a
 defaultReady
+        call GuardStart
         pop af
         ld hl,name
         ld de,packPrompt
@@ -359,16 +362,105 @@ defaultReady
         jp plugin.Exit
 name            db 0,"        ","z_ ","_ "
 packPrompt      db "Pack file: ",0
-badOutput       db "Not into an SCL or a tape.",0
+        convertTargetText
+memoryText      db "Not enough memory.",0
+packedText      db "A .ZX0 file: not packed again.",0
         endmodule
         include "../common/save-file.asm"
         module pk
-        ds zx0.ScratchEnd-$
-ReadBuffer
-        assert zx0.PackReadSectors*256 <= ReadSize
-        ; Empty input is rejected before any read uses this buffer.
+; Use the prefetched page as the ring when the whole input fits there.
+; Larger inputs keep that page intact and use page 2 for the ring.
+setupInput
+        ld a,(workingPages)
+        cp 3
+        ret c
+        ld a,(zx0.PackLengthHigh)
+        or a
+        jr nz,useStaging
+        ld de,#4001
+        sbc hl,de
+        ret c
+        ; HL is the tail length minus one. Its last page determines
+        ; how many consecutive banks the single read needs.
+        ld a,h
+        cp #40
+        jr c,useStaging
+        rlca
+        rlca
+        and 3
+        add a,tailFirstPage+1
+        ld b,a
+        ld a,(workingPages)
+        cp b
+        jr c,useStaging
+        inc hl
+        ld (tailBytes),hl
+useStaging
+        ld a,2
+        ld (ringPage),a
+        ret
+
+Start
+        ld a,(ix+plugin.BlockExtension)
+        and #DF
+        cp "Z"
+        jr nz,ordinaryFile
+        ld a,(ix+plugin.BlockExtension+1)
+        and #DF
+        cp "X"
+        jr nz,ordinaryFile
+        ld a,(ix+plugin.BlockExtension+2)
+        cp "0"
+        ld hl,packedText
+        jp z,failedText
+ordinaryFile
+        ld l,(ix+plugin.BlockLength)
+        ld h,(ix+plugin.BlockLength+1)
+        ld a,(ix+plugin.BlockLength+2)
+        cp #FF
+        ld de,tooLongText
+        jp z,invalidFile
+        ld (zx0.PackLengthHigh),a
+        or h
+        or l
+        ld de,emptyText
+        jp z,invalidFile
+        ld (length),hl
+        push hl
+        ld a,plugin.ValPages
+        call plugin.Get
+        ld a,l
+        ld (workingPages),a
+        cp 2
+        pop hl
+        ld de,memoryText
+        jp c,invalidFile
+        call setupInput
+        jp nameOutput
+created
+        call savefile.StopHint
+        call GuardAsked
+        call GuardKeep
+        ld a,(ringPage)
+        ld h,1
+        ld l,a
+        ld (zx0.PackPorts),hl
+        ld hl,#FFFF
+        ld (zx0.PackSpace),hl
+        ld hl,(length)
+        ld de,packed            ;Pack returns there: its output overwrites this code
+        push de
+        jp zx0.Pack
 emptyText       db "Empty file.",0
-        ds ReadSize-($-ReadBuffer)
+        guardStartCode
+
+        ds zx0.ScratchEnd-$
+; With three or more pages the upper part of the pool stages the
+; copy from the source page to the ring.
+ReadBuffer      equ BufferAt+zx0.OutSectors*256
+        assert ReadPoolSectors*256-zx0.OutSectors*256 == ReadSize
+        assert zx0.PackReadSectors*256 <= ReadSize
+
 ; Retain the current 16K source block in page 0. Transfer the part needed
 ; through ReadBuffer, splitting at a source block boundary if necessary.
 readStaged
@@ -381,6 +473,9 @@ stagedNext
         ld a,l
         and #C0
         ld l,a
+        ld a,(tailBytes+1)
+        or a
+        jp nz,bulkSlot
         ld a,(workingPages)
         cp 5
         ld a,0
@@ -413,7 +508,7 @@ stagedSlot
         ld a,(stagedPage)
         ld d,a
         ld a,plugin.FnRead
-        call plugin.Call
+        call GuardCall
         restoreWork
         jp c,transportFailed
         ld a,(stagedPage)
@@ -478,7 +573,6 @@ stagedPage      db 0
 stagedTo        dw 0
 stagedLeft      db 0
 
-
 ; Batch the packer's writes in page 3. A correction can then update a
 ; staged sector in RAM, or use the writer's ordinary rewrite after flush.
 writeStaged
@@ -520,7 +614,7 @@ stagedOutPart
         call Map
         ld hl,(stagedOutSource)
         ld c,0
-        ldir
+        call CopySectors
         ld (stagedOutSource),hl
         ld a,(stagedOutCount)
         cp 64
@@ -579,7 +673,7 @@ flushStagedOutput
 stagedWholeSectors
         ld de,#0300
         ld a,plugin.FnWrite
-        call plugin.Call
+        call GuardCall
         restoreWork
         ret c
         ld hl,(stagedOutWritten)
@@ -597,38 +691,43 @@ restoreTables
         ld a,1
         jp Map
 
-; Use the tail of the output buffer for a larger read while it is free.
-ReadAhead       equ 16
-ReadStart       equ BufferAt+(zx0.OutSectors-ReadAhead)*256
+; The output grows from the bottom. A refill takes the free sectors
+; above it without changing the amount read into the ring at a time.
 readPlace
         ld a,(zx0.BufferedSectors)
-        cp zx0.OutSectors-ReadAhead+1
-        ld bc,ReadSize
-        ld d,high ReadBuffer
-        jr nc,readPlaceSet
-        ld bc,ReadAhead*256
-        ld d,high ReadStart
-readPlaceSet
-        ld a,d
+        ld b,a
+        add a,high BufferAt
+        ld d,a
         ld (readPage),a
+        ld a,ReadPoolSectors
+        sub b
+        ld b,a
+        ld c,0
         ret
 
-; On reaching the borrowed tail, forget any input that the stream now replaces.
+; The next output sector can overwrite the first sector of the input
+; cache. Keep the remaining sectors at their original addresses and the output-sector index in A.
 CheckReadCache
+        push af
         or a
         jr nz,checkReadOverlap
         ld (prefixKept),a
-        ret
 checkReadOverlap
-        cp zx0.OutSectors-ReadAhead
-        ret nz
-        ld a,(readPage)
-        cp high ReadStart
+        add a,high BufferAt
+        ld hl,readPage
+        cp (hl)
         jr nz,readCacheKept
-        xor a
+        ld a,(readSectors)
+        or a
+        jr z,readCacheKept
+        dec a
         ld (readSectors),a
+        inc (hl)
+        ld hl,(readFrom)
+        inc hl
+        ld (readFrom),hl
 readCacheKept
-        ld a,zx0.OutSectors-ReadAhead
+        pop af
         ret
 
 prefixKept      db 0
@@ -647,6 +746,7 @@ BreakKey
         push de
         push hl
         keepWork
+        call pk.GuardAsked
         ld a,plugin.FnKey
         call plugin.Call
         restoreWork
@@ -666,7 +766,8 @@ breakPressed
         module panel
 ProgressOf
         ld e,a
-        ld bc,(ProgressTotal)
+ProgressTotal equ $+1
+        ld bc,0
         xor a
 relative
         sbc hl,bc
@@ -677,6 +778,13 @@ relative
         jr c,bounded
         ld a,16
 bounded
+        ld c,a                  ;3 squares a 4 sixteenths, to the nearest
+        add a,a
+        add a,c
+        add a,2
+        rrca
+        rrca
+        and #1F
         cp e
         ret z
 Dots
@@ -694,28 +802,26 @@ dot
         push af
         add hl,de
         pop af
-        jr c,rightDot
-        ld (hl),%01110000       ;start the left dot at the second pixel, clear of the scroll box
+        ld a,%01110000          ;the left dot from the second pixel, clear of the scroll box
+        ld c,%00010000          ;a pixel row of it is the one above it less this
+        jr nc,leftDot
+        ld a,%01110111          ;the right one, the left kept
+        ld c,%00010001
+leftDot
+        ld (hl),a
         inc h
-        ld (hl),%01100000
+        sub c
+        ld (hl),a
         inc h
-        ld (hl),%01010000
-        jr dotDone
-
-rightDot
-        ld (hl),%01110111       ;and one on the right
-        inc h
-        ld (hl),%01100110
-        inc h
-        ld (hl),%01010101
-dotDone
+        sub c
+        ld (hl),a
         pop de
         inc e
         djnz dot
         pop af
         ret
-ProgressTotal
-        dw 0
+RowDots         equ 2*plugin.InfoCells
+        assert RowDots == 16-16/4
         endmodule
 
         packSearchTail
@@ -727,8 +833,10 @@ Nodes
         endmodule
         packWorkTail
         module pk
+        guardCopyCode
+        guardData
 Stack
-        ds Nodes+8*256+#180-$
+        ds #E1
 Size            equ $-plugin.At
         assert Size < #3E00     ;FnCreate keeps the writer's state beyond the swapped image
         assert zx0.PackHeld+256 <= #A300

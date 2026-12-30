@@ -7,20 +7,18 @@
         ld d,0
         sbc hl,de               ;NC on entry
         add hl,de               ;CF: before the last position
-        ld a,57
+        ld a,PositionSteps+1
         jr nc,PositionMark      ;the last or past it (a loop past the list): the bar's end
         ld a,e
         ld d,h
         ld e,l
         add hl,hl
-        ld b,h
-        ld c,l
+        add hl,hl
         add hl,de
-        add hl,bc
-        add hl,bc
         add hl,hl
         add hl,hl
-        add hl,hl               ;*56: the bar is 56 pixels long
+        add hl,hl               ;*40
+        assert PositionSteps == 40
         ld e,a
         xor a
         ld d,a
@@ -30,7 +28,7 @@ positionDivideStep
         jr nc,positionDivideStep
 PositionMark
         ld hl,PositionBar-1 ;the position bar
-        ld de,%0111111000000000 ;the mark: 6 pixels, from x 194 on (a gap from the scroll box)
+        ld de,%0111111000000000 ;the mark: 6 pixels, from the third one on (a gap from the scroll box)
 positionCell
         inc l
         or a

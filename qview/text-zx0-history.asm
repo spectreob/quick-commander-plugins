@@ -189,7 +189,8 @@ zxHistoryFontSize equ GmxFontEnd-GmxFont
         else
 zxHistoryFontSize equ 0
         endif
-zxHistoryDumpSize equ zxShadowSize+ZxInactiveEnd-hrProbe+zxHistoryGapSize+zxHistoryColdSize+zxHistoryFontSize+256-64
+zxHistoryLocalSize equ ZxInactiveEnd-hrProbe+zxHistoryGapSize+zxHistoryColdSize+zxHistoryFontSize+256-64
+zxHistoryDumpSize equ zxHistoryLocalSize+zxShadowSize+ZxHistoryTailEnd-ZxHistoryTail
 zxHistoryTextSize equ zxHistoryDumpSize+BlockStarts-digitTable+nextPage-dumpToText
 
 zxSizeHistory
@@ -214,10 +215,7 @@ zxHistorySegments
         dw GmxFontEnd-GmxFont,GmxFontEnd
         endif
         dw 256-64,BlockStarts+256 ;only slot 0 has block hints in the single-bank stream
+        dw ZxHistoryTailEnd-ZxHistoryTail,ZxHistoryTailEnd
         dw BlockStarts-digitTable,BlockStarts
         dw nextPage-dumpToText,nextPage
-        ifndef GMX_VIEW
-        ifndef ATM_VIEW         ;both the ATM and GMX viewers require the multi-bank text cache at entry
-        assert pageSize+zxHistoryTextSize >= 23358 && pageSize+zxHistoryDumpSize >= 23018
-        endif
-        endif
+        assert zxHistoryDumpSize >= zxHistoryMinimum

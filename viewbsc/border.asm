@@ -64,7 +64,7 @@ sledBase        equ timing+19   ;sledEnd+sledQuads: CALL sledBase-q takes q quad
 timingSize      equ 21
         assert timing+timingSize <= borderHandler
 ; makeCode's state. nowQuad is the time the code has reached, atQuad the time of the OUT being made, codeAt the code's
-; end; inexact is non-zero once a change was late, dropped or didn't fit (bsc.asm shows a sign then). The trial*
+; end; inexact is non-zero once a change was late, dropped or didn't fit (viewbsc.asm shows a sign then). The trial*
 ; words describe the line tried as a loop body (lineBoundary), run* the lines that are alike, shiftLines the loop's
 ; count and loopBody the start of its body.
 nowQuad         equ keptColours+2*ringSize
@@ -175,7 +175,11 @@ timingPlus3                     ;the +2A/+3: the 128K's frame, the paper 3 T-sta
 ; picture are moved to the window's end, and the code goes where the pixels were. Out: NC; CF if the machine's timing
 ; is unknown (the border stays in one colour). Spoils all but IX, IY.
 makeBorder
+        picture_speed plugin.TurboExact
         call measureFrame
+        push af
+        picture_speed plugin.TurboStartup
+        pop af
         ret c
         ld hl,Window+borderScreenSize-1
         ld de,#FFFF

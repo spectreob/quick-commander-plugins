@@ -6,6 +6,7 @@
 package common
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,11 +28,21 @@ type viewer struct {
 }
 
 // newViewer is the host with SONG.PT3 (One Man's), the PlayPT3 plugin and its link PT3.
-func newViewer(tt *testing.T) *viewer {
+func newViewer(tt *testing.T) *viewer { return newViewerOn(tt, false) }
+
+// newViewerOn is newViewer, with turbo on TurboSound (two AYs) playing a pair of the module (PTSPlay's tail: both
+// modules One Man's).
+func newViewerOn(tt *testing.T, turbo bool) *viewer {
 	tt.Helper()
 	module := testkit.New(tt).Read(testkit.Folder("playpt3", "testdata", "One_Man_-_NONAME_(1999).pt3"))
+	if turbo {
+		tail := []byte("PT3!..PT3!..02TS")
+		tail[4], tail[5] = byte(len(module)), byte(len(module)>>8)
+		tail[10], tail[11] = tail[4], tail[5]
+		module = slices.Concat(module, module, tail)
+	}
 	plugin := testkit.Plugin(tt, "PLAYPT3")
-	h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.PT3", module, "SYS/QC/PLUGINS/MENU.INI", []byte("PLAYPT3:pt3\r\n"), "SYS/QC/PLUGINS/PLAYPT3", plugin)
+	h := testkit.Start(tt, testkit.Spectrum128, turbo, "SONG.PT3", module, "SYS/QC/PLUGINS/MENU.INI", []byte("PLAYPT3:pt3\r\n"), "SYS/QC/PLUGINS/PLAYPT3", plugin)
 	return &viewer{tt: tt, h: h, plugin: plugin}
 }
 
@@ -287,8 +298,8 @@ func TestViewChannels(tt *testing.T) {
 	}
 }
 
-// l turns the looping off and on: its icon gone and back, QC's setting (Config's ConfigNoLoop) put back, the music on
-// with no gap (the AY not muted).
+// l turns the looping off and on: its icon gone and back, QC's setting (Config's ConfigNoLoop) put back, the AY muted
+// till the next frame (Mute after the frame's quark), then the music on where it was.
 func TestViewLooping(tt *testing.T) {
 	tt.Parallel()
 	want := reference(tt, 8)
@@ -296,7 +307,12 @@ func TestViewLooping(tt *testing.T) {
 	var icons [][]byte
 	var noLoops []bool
 	v.play(func(frame int, _ bool) {
-		if frame < 7 {
+		switch {
+		case frame == 3 || frame == 5:
+			muted := want[frame]
+			muted[7], muted[8], muted[9], muted[10] = 0xFF, 0, 0, 0
+			assert.Equal(tt, muted, v.regs, "frame %d: muted after l", frame)
+		case frame < 7:
 			assert.Equal(tt, want[frame], v.regs, "frame %d", frame)
 		}
 		switch frame {
@@ -314,6 +330,63 @@ func TestViewLooping(tt *testing.T) {
 	loop, none := v.bytes("iconLoop", 8), v.bytes("iconNone", 8)
 	assert.Equal(tt, [][]byte{loop, none, loop}, icons)
 	assert.Equal(tt, []bool{false, true, false}, noLoops)
+}
+
+// l puts the looping to QC (ValMusic) with the AY muted (QC may write it into the CMOS then, a pause of a few
+// frames), one AY and TurboSound's two alike; f and c put theirs with no Mute (no gap in the sound).
+func TestViewLoopingMuted(tt *testing.T) {
+	tt.Parallel()
+	for _, turbo := range []bool{false, true} {
+		for _, k := range []byte{'l', 'f', 'c'} {
+			v := newViewerOn(tt, turbo)
+			mute := v.sym("Mute")
+			var muted bool
+			var puts []bool          // each Put's: Mute called since the key
+			var volumes [][2][3]byte // each Put's: the AYs' volumes (R8..R10)
+			var sound bool           // the AYs' volumes not all 0 before the key
+			v.each = func(pc uint16) {
+				switch pc {
+				case mute:
+					muted = true
+				case testkit.Put:
+					puts = append(puts, muted)
+					var vol [2][3]byte
+					for chip := range vol {
+						copy(vol[chip][:], v.h.M.AY[chip].Regs[8:11])
+					}
+					volumes = append(volumes, vol)
+				}
+			}
+			v.play(func(frame int, _ bool) {
+				switch frame {
+				case 20: // (the module's sound from frame 17)
+					for chip := 0; chip < 1+btoi(turbo); chip++ {
+						for _, r := range v.h.M.AY[chip].Regs[8:11] {
+							sound = sound || r != 0
+						}
+					}
+					muted = false
+					v.key(k)
+				case 22:
+					v.key('x')
+				}
+			})
+			require.True(tt, sound, "turbo %v, %c: a sound before the key", turbo, k)
+			require.Len(tt, puts, 1, "turbo %v, %c: one Put", turbo, k)
+			assert.Equal(tt, k == 'l', puts[0], "turbo %v, %c: Mute before the Put", turbo, k)
+			if k == 'l' {
+				assert.Equal(tt, [2][3]byte{}, volumes[0], "turbo %v: the AYs' volumes at the Put", turbo)
+			}
+		}
+	}
+}
+
+// btoi is 1 for true.
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // Enter and 0 (the Cursor joystick's fire) end the view with the next file (ReasonNext), another key back to the
@@ -373,8 +446,8 @@ func TestViewEarlierQc(tt *testing.T) {
 	}
 }
 
-// l, f and c in the pause change their modes (QC's settings) and the pause goes on: no AY writes, the pause's icon
-// still there; p then plays on; b in the pause plays from the beginning.
+// l, f and c in the pause change their modes (QC's settings) and the pause goes on: the AY silent (f and c no AY
+// writes, l Mute's again), the pause's icon still there; p then plays on; b in the pause plays from the beginning.
 func TestViewPauseModes(tt *testing.T) {
 	tt.Parallel()
 	for _, k := range []byte{'l', 'f', 'c'} {
@@ -383,6 +456,9 @@ func TestViewPauseModes(tt *testing.T) {
 		var icon []byte
 		before := v.h.Music
 		_, reason := v.play(func(frame int, inPause bool) {
+			if frame > 5 && frame <= 12 {
+				assert.True(tt, silent(v.regs), "%c, frame %d: the AY silent paused", k, frame)
+			}
 			switch frame {
 			case 5:
 				v.key('p')
@@ -401,7 +477,9 @@ func TestViewPauseModes(tt *testing.T) {
 		})
 		assert.Equal(tt, byte(0), reason, "%c: ReasonEnd", k)
 		assert.Equal(tt, 7, paused, "%c: the paused frames, the key's too", k)
-		assert.Zero(tt, writes, "%c: no AY writes in the pause", k)
+		if k != 'l' {
+			assert.Zero(tt, writes, "%c: no AY writes in the pause", k)
+		}
 		assert.Equal(tt, v.bytes("iconPause", 8), icon, "%c: the pause's icon", k)
 		assert.NotEqual(tt, before, v.h.Music, "%c: the mode changed", k)
 	}

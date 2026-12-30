@@ -2,7 +2,7 @@
 ;
 ; Map the shared pointer coordinates to columns 0..79 and rows 0..24.
 ; floor(y*25/192) = floor((y + floor(y/24))/8); floor(x*80/256) = floor(x*5/16).
-wideMouseCoords
+WideMouseCoords
         ld hl,(MousePlace)
         ld a,h
         ld b,-1

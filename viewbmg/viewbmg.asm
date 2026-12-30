@@ -1,8 +1,9 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; 4-bit BMP viewer for the Scorpion's GMX, a QC plugin for files of the extension BMP (MENU.INI): an uncompressed
+; BMP viewer for the Scorpion with GMX: 4, 8 and 24 bits, read in parts and shrunk to 320x200 (stream.asm), in the
+; colour pairs and the pattern of the PNG viewer. A 4-bit picture that fits the screen is shown here: an uncompressed
 ; picture of 16 colours on the GMX screen of 640x200 with an attribute a byte, a picture's pixel two of the screen's,
-; so 320x200 fill it (a larger one its middle). No palette: each colour goes to the nearest of the Spectrum's 15, or,
+; so 320x200 fill it. No palette: each colour goes to the nearest of the Spectrum's 15, or,
 ; far from them all, to a half-and-half mix of two of one brightness when that is nearer (the pixel's two screen pixels
 ; one of each, swapped on odd lines: a checkerboard); the 4 pixels of a byte take the two most frequent of one
 ; brightness (black either's) or a mix's two, the rest the nearer of the two. Always with the "approximately equal"
@@ -14,7 +15,7 @@
         module bmg
 
 Window          equ #C000       ;the file's first 16K
-StackRoom       equ 64
+StackRoom       equ 192
 GmxMode         equ #7EFD       ;bit 3 the GMX graphics, bit 7 turbo, bits 6-4 the Flash bank
 GmxScrollLow    equ #7AFD
 GmxScrollHigh   equ #7CFD
@@ -24,19 +25,29 @@ Normal          equ 192         ;a Spectrum colour's channel level without BRIGH
 Far             equ 16          ;the nearest colour's distance from which a mix is tried
 
         org plugin.At
-        pluginHeader Size,plugin.KindView,plugin.FlagCovers|plugin.FlagTurbo,plugin.MachineGmxVideo|plugin.MachineDirectPaging,0
+        pluginHeader Size,plugin.KindView,plugin.FlagCovers|plugin.FlagTurbo,plugin.MachineGmxVideo|plugin.MachineDirectPaging,0,6
 Start
         assert Start == plugin.Entry
-        jp BmpStart
-
-; Prepare: NC with the GMX screen and the pages for the file.
-Prepare
-        ld a,plugin.ValPages
-        call plugin.Get
-        ret c
-        ld a,l
+        ld a,(Window+28)
         cp 4
-        ret c
+        jp nz,stream.PictureView
+        ld a,(ix+plugin.BlockLength+2)
+        or a
+        jp nz,stream.PictureView
+        ld hl,(Window+18)
+        ld de,320+1
+        or a
+        sbc hl,de
+        jp nc,stream.PictureView
+        ld hl,(Window+22)
+        ld de,200+1
+        or a
+        sbc hl,de
+        jp nc,stream.PictureView
+        jp BmpLegacyStart
+
+; Prepare: NC with the GMX screen.
+Prepare
         ld a,plugin.ValMachineCaps
         call plugin.Get
         ret c
@@ -685,6 +696,7 @@ ink
         jp put
 
         include "../common/bmp.asm"
+        include "../common/bmp-legacy.asm"
 ScreenWidth     dw 320
 ScreenHeight    dw 200
 mode            db 0
@@ -694,6 +706,7 @@ best            db 0
 codes           db 0
 mixed           db 0            ;1: a colour is a mix
 colours         ds 16           ;the file's colours' Spectrum colours: the nearest in both halves, or a mix's two
+        include "stream.asm"
 Image
 Line            equ (Image+255)&#FF00
 Pixels          equ Line+256    ;a line's pixels and attributes, a group's at its number + 1
@@ -710,5 +723,6 @@ Shown           equ CacheAttributes+256 ;and the attributes
 Side            equ Shown+512   ;16 pages
 Size            equ Side+16*256+StackRoom-plugin.At
 
+        assert Size <= plugin.SizeMost
         savebin "VIEWBMG",plugin.At,Image-plugin.At
         endmodule

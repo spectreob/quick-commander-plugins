@@ -34,7 +34,7 @@ MouseButtons    equ #FADF       ;a Kempston mouse's buttons, 0 pressed
 StackRoom       equ 32          ;the image's start (QC's Get; its stack at plugin.At+Size)
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindPlay,plugin.FlagCovers,0,0,0
 
 Start
         assert Start == plugin.Entry

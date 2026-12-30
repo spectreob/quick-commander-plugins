@@ -22,7 +22,7 @@ Taken
 ; WithType saves the block and checks it has a third extension character, or (with StreamInput) a type alone (TR-DOS's
 ; p of some disks: Given gives its data as code). CF: neither.
 WithType
-        ld (blockAt),ix
+        ld (BlockAt),ix
         ld a,(ix+plugin.BlockExtension+2)
         cp " "+1
         ifdef StreamInput
@@ -112,7 +112,7 @@ Given
         else
         xor a
         call PageIn
-        ld ix,(blockAt)
+        ld ix,(BlockAt)
         ld (ix+plugin.BlockLength),c
         ld (ix+plugin.BlockLength+1),b
         ld (ix+plugin.BlockLength+2),0
@@ -217,7 +217,7 @@ CopyFar
         pop af
         ret
 
-blockAt                         ;the file's block (IX at the entry)
+BlockAt                         ;the file's block (IX at the entry)
         dw 0
 FileLength                      ;the file's length: the window's bytes, the buffer's
         dw 0

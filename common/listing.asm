@@ -1,7 +1,8 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
 ; A converter keeps a prefix in its own RAM and moves the rest of the input already in pages
-; to the end of its available pages. FnRead starts beyond that input. Output starts in page 0.
+; to the end of its available pages. FnRead starts beyond that input. Output starts in page 0. Once it reaches the
+; moved input, a file on a medium is read from there on; input without a backing file ends the listing.
 ListingWindow   equ #C000
 listingWindowSize equ #4000
 ListingPrefixSize equ #3000
@@ -76,6 +77,8 @@ listingCopyPrefix
         ld a,h
         ld (listingTailBlocks),a
         ld h,a
+        add a,ListingPrefixSize/256
+        ld (listingDiskBlock),a ;the first block of a file past the input in the pages
         ld l,0
         ld a,(listingPages)
         rrca
@@ -206,11 +209,21 @@ listingCheckTail
         sub high ListingWindow
         ld hl,listingTailBlock
         cp (hl)
-        jr z,listingCut
+        jr z,listingTailReached
 listingPutBack
         pop hl
         pop af
         ret
+listingTailReached
+        ld a,(FileEsx)
+        cp plugin.InPages
+        jr z,listingCut
+        ld hl,listingTailBlocks
+        ld a,(listingDiskBlock)
+        sub (hl)
+        ld (listingDiskBlock),a ;the first of its blocks not taken yet
+        ld (hl),0
+        jr listingPutBack
 listingFull
         ld de,#FFFF             ;leave a valid length even when four pages were filled
 listingCut
@@ -275,7 +288,7 @@ listingTailBlock db 0
 listingTailBlocks db 0
 listingInput    dw ListingPrefix
 listingInputEnd db high ListingPrefixEnd
-listingDiskBlock dw listingWindowSize/256
+listingDiskBlock dw 0
 
         include "../common/pages.asm"
         include "../common/move.asm"

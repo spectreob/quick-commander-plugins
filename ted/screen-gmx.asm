@@ -3,38 +3,31 @@
 ; TedGMX's screen: GMX's 640x200 (Scorpion GMX 2 MB), as the text viewer's QViewGMX: rows 0..22 the text, white on blue,
 ; 23 the status line and 24 the keys, black on yellow, in the ATM Turbo 2 character generator (qviewgmx/font.asm,
 ; cp866); the cursor its cell's colours complemented. The planes lie in GMX's own memory (common/gmx-planes.asm), paged
-; in at #C000 for a row and the text's page put back; the Spectrum's screen black while it is shown and under QC's
-; question of the name. 
+; in at #C000 for a row and the text's page put back.
 gmxPitch        equ Columns*8   ;a row: 8 lines of 80 bytes, a byte each of 8 pixels (its colour a byte too)
-QuestionBorder  equ 0           ;QC's question on QC's own screen: its black
 gmxFrame        equ gmxPitch*(Rows+2)
 TextColour      equ #0F         ;white on blue
 BarColour       equ #30         ;black on yellow
 CursorFlip      equ #3F         ;the ink and the paper swapped, their brightness kept (QViewGMX's pointer's)
 
-; screenPrepare: CF unless GMX's video (ValMachineCaps' MachineGmxVideo); its #7EFD's user bits kept (gmxMode).
+; screenPrepare: #7EFD's user bits kept (gmxMode). CF 0.
 screenPrepare
         ld a,plugin.ValMachineCaps
         call plugin.Get
-        ret c
-        bit 2,l
-        scf
-        ret z
-        assert plugin.MachineGmxVideo == 4
         ld a,h
         and #F0
         ld (gmxMode),a
-        or a
         ret
 
-; screenOn: the planes blank (no pixels, the text's colour), GMX's graphics shown with
-; turbo (#7EFD D7 and D3, QViewGMX's), its scroll at 0.
+; screenOn: GMX's graphics shown with turbo (#7EFD D7 and D3, QViewGMX's), its scroll at 0; the first time the planes
+; blank (no pixels, the text's colour), later as they were.
 screenOn
-        ld a,(gmxShown)
-        or a
-        ret nz
-        inc a
-        ld (gmxShown),a
+        ld hl,gmxShown
+        ld a,(hl)
+        ld (hl),1
+        dec a
+        ret z
+        jp p,gmxShow            ;2: hidden
         call GmxPixels
         ld hl,#C000
         ld bc,gmxFrame
@@ -46,18 +39,27 @@ screenOn
         ld a,TextColour
         call gmxFill
         call gmxBackPage
+gmxShow
         ld a,plugin.FnScreenMain
         call plugin.Call
         ld a,#88
         jr gmxModeOut
 
+; screenCover: before QC writes the file. QC leaves the graphics on and takes them off itself for a question on a disk
+; error.
+screenCover
+        ld a,2
+        ld (gmxShown),a
+        ret
+
 ; screenOff: the Spectrum's screen with QC's panels.
 screenOff
-        ld a,(gmxShown)
+        ld hl,gmxShown
+        ld a,(hl)
         or a
         ret z
+        ld (hl),2
         xor a
-        ld (gmxShown),a
 gmxModeOut                      ;A: #88 GMX's graphics with turbo, 0 the Spectrum's screen at the user's speed
         ld hl,gmxMode
         or (hl)
@@ -195,7 +197,7 @@ gmxCursorLine
         djnz gmxCursorLine
         jp gmxBackPage
 
-gmxShown        db 0
+gmxShown        db 0            ;0 not yet, 1 shown, 2 hidden or QC's to hide
 gmxMode         db 0            ;#7EFD's bits the user's (D4..D7 but D7 and D3 ours while shown)
 
         include "../common/gmx-planes.asm"

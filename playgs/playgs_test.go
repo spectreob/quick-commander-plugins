@@ -30,9 +30,9 @@ func mod(name, mark string, n int) []byte {
 	return b
 }
 
-// plugin is the PlayGS plugin and its links MOD!! and WAV!!.
+// plugin is PlayGS and its rule.
 func plugin(tt *testing.T) []any {
-	return []any{"SYS/QC/PLUGINS/MENU.INI", []byte("PLAYGS:mod\r\nPLAYGS:wav\r\n"), "SYS/QC/PLUGINS/PLAYGS", testkit.Plugin(tt, "PLAYGS")}
+	return []any{"SYS/QC/PLUGINS/MENU.INI", []byte("PLAYGS:mod,wav\r\n"), "SYS/QC/PLUGINS/PLAYGS", testkit.Plugin(tt, "PLAYGS")}
 }
 
 // run runs the plugin on file (SONG.MOD; a RIFF's: SONG.WAV) on machine c with the card gs (nil: none), key given
@@ -87,8 +87,8 @@ func TestKitGs(tt *testing.T) {
 }
 
 // The marks of 4 channels the card's player takes (M.K., M!K!, FLT4, 4CHN) play; others (8 channels, a 15 samples'
-// module), a file too short for a mark and no card are QC's (plugin.ReasonNotMine; the card not asked but for #23 and
-// #20); with no name, the file's.
+// module), a file too short for a mark and no card are QC's (plugin.ReasonNotMine; the card not asked); with no name,
+// the file's.
 func TestKitGsMine(tt *testing.T) {
 	for _, mark := range []string{"M.K.", "M!K!", "FLT4", "4CHN"} {
 		gs := testkit.NewGS()
@@ -102,6 +102,8 @@ func TestKitGsMine(tt *testing.T) {
 		file []byte
 		gs   *testkit.GS
 	}{
+		{"2CHN", mod("x", "2CHN", 3000), testkit.NewGS()},
+		{"6CHN", mod("x", "6CHN", 3000), testkit.NewGS()},
 		{"8CHN", mod("x", "8CHN", 3000), testkit.NewGS()},
 		{"15 samples", mod("x", "\x00\x00\x00\x00", 3000), testkit.NewGS()},
 		{"short", mod("x", "M.K.", 1084)[:1083], testkit.NewGS()},
@@ -207,6 +209,86 @@ func TestKitGsBig(tt *testing.T) {
 	h = run(tt, testkit.Spectrum128, gs, mod("Big", "M.K.", 70000), 'x', 500)
 	assert.Equal(tt, testkit.ReasonEnd, h.Reason, "as big as the memory")
 	assert.True(tt, gs.Loaded)
+}
+
+// A NeoGS with its SD card on (the tag NSD): the card is turned off (#F3) and the module plays at once. Then QC looks
+// for the drivers again; with no installer kept it is to be started again. The next file of a chain goes first, an error
+// is told before the drivers' search. A module on that card is not played, and the board gets nothing.
+func TestKitGsCardOn(tt *testing.T) {
+	const rescan, external = 1, 3 // TagRescan, TagPanelExternal
+	const rescanReason, replace = 13, 0x80
+	started := []byte{0xF3, 0x23, 0x23, 0x20}
+	song, big := mod("Card", "M.K.", 3000), mod("Big", "M.K.", 120_000)
+	for _, c := range []struct {
+		name         string
+		state, panel byte
+		file         []byte
+		key          byte
+		reason       int
+		prompt, text string
+	}{
+		{"played", rescan, 1, song, 'x', rescanReason | replace, "", ""},
+		{"played, an older host", rescan, 0, song, 'x', rescanReason, "", ""},
+		{"the next file", rescan, 1, song, 13, testkit.ReasonNext, "", ""},
+		{"too big", rescan, 1, big, 0, rescanReason | replace, "Too big for GS's memory", ""},
+		{"no installer kept", 0, 1, song, 'x', testkit.ReasonError, "", "Restart QC to see the change."},
+		{"no installer kept, too big", 0, 1, big, 0, testkit.ReasonError, "", "Too big for GS's memory"},
+		{"on the card", rescan, external, song, 0, testkit.ReasonError, "", "Copy it from NS1 first."},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			gs := testkit.NewGS()
+			h := testkit.Start(tt, testkit.Pentagon512, false, "SONG.MOD", c.file, plugin(tt)...)
+			h.M.GS, h.Tag, h.TagState, h.TagPanel = gs, "NSD", c.state, c.panel
+			pressed := false
+			h.OnFrame = func(h *testkit.Host) {
+				if gs.Playing && !pressed {
+					h.Key(c.key)
+					pressed = true
+				}
+			}
+			require.NoError(tt, h.Run(2000))
+			assert.Equal(tt, c.reason, h.Reason)
+			assert.Empty(tt, h.Broken)
+			if c.prompt != "" {
+				assert.Equal(tt, c.prompt, strings.TrimRight(h.Screen()[23], " "))
+			}
+			if c.text != "" {
+				assert.Equal(tt, c.text, h.ErrorText)
+			}
+			if c.panel == external {
+				assert.Empty(tt, gs.Commands)
+				return
+			}
+			require.GreaterOrEqual(tt, len(gs.Commands), len(started))
+			assert.Equal(tt, started, gs.Commands[:len(started)])
+			assert.Equal(tt, c.key != 0, gs.Loaded)
+			assert.False(tt, gs.Playing)
+		})
+	}
+}
+
+// A module on a hard disk in the external slot can play while the NeoGS SD adapter is active.
+func TestB8PlayGSFixedStorage(tt *testing.T) {
+	const rescan, storage, fixed, external = 1, 2, 4, 3
+	gs := testkit.NewGS()
+	h := testkit.Start(tt, testkit.Pentagon512, false, "SONG.MOD", mod("Disk", "M.K.", 3000), plugin(tt)...)
+	h.M.GS, h.Tag, h.TagState, h.TagPanel = gs, "NSD", rescan|storage|fixed, external
+	h.OnFrame = func(h *testkit.Host) {
+		if gs.Playing {
+			h.Key('x')
+		}
+	}
+	require.NoError(tt, h.Run(500))
+	require.Contains(tt, gs.Commands, byte(0x31), h.ErrorText)
+}
+
+// The board stays silent after #F3 (a card its firmware does not start with): told within two seconds.
+func TestKitGsCardOnSilent(tt *testing.T) {
+	h := testkit.Start(tt, testkit.Pentagon512, false, "SONG.MOD", mod("Card", "M.K.", 3000), plugin(tt)...)
+	h.Tag, h.TagState, h.TagPanel = "NSD", 1, 1
+	require.NoError(tt, h.Run(100))
+	assert.Equal(tt, "General Sound doesn't answer", strings.TrimRight(h.Screen()[23], " "))
+	assert.Equal(tt, 13|0x80, h.Reason)
 }
 
 // p (or the mouse's right button) the pause (#32, line 23 "Pause"), again on (#33); Enter or 0 the next file
@@ -570,9 +652,9 @@ func TestKitGsWaveView(tt *testing.T) {
 		plugin(tt)...)
 	h.M.GS = gs
 	mark := testkit.Sym(tt, "playgs.sym", "gs.waveMark")
-	savedPosition := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	savedPosition := []byte{1, 2, 3, 4, 5, 6}
 	h.M.Load(positionLine, savedPosition)
-	h.M.Poke(0x5798, 0xE7)
+	h.M.Poke(0x579A, 0xE7)
 	var started, ended int
 	var paused byte
 	var played bool
@@ -588,17 +670,17 @@ func TestKitGsWaveView(tt *testing.T) {
 			}
 			switch h.M.Frame - started {
 			case 7:
-				assert.Equal(tt, uint16(0x0F), analyzerBand(h, 30))
-				assert.Zero(tt, analyzerBand(h, 29))
+				assert.Equal(tt, uint16(0x0F), analyzerBand(h, 22))
+				assert.Zero(tt, analyzerBand(h, 21))
 			case 12:
-				assert.Equal(tt, uint16(0x1FF), analyzerBand(h, 30))
-				assert.Equal(tt, uint16(0x0F), analyzerBand(h, 29))
+				assert.Equal(tt, uint16(0x1FF), analyzerBand(h, 22))
+				assert.Equal(tt, uint16(0x0F), analyzerBand(h, 21))
 				paused = h.M.Peek(mark)
 				h.Key('p')
 			case 18:
 				assert.False(tt, gs.Playing)
 				assert.Equal(tt, paused, h.M.Peek(mark))
-				assert.Equal(tt, uint16(0x1FF), analyzerBand(h, 30))
+				assert.Equal(tt, uint16(0x1FF), analyzerBand(h, 22))
 				h.Key('p')
 			}
 			return
@@ -607,13 +689,13 @@ func TestKitGsWaveView(tt *testing.T) {
 			played = true
 			started = h.M.Frame
 			assert.Equal(tt, byte(1), h.M.Peek(mark))
-			assert.Zero(tt, analyzerBand(h, 30))
+			assert.Zero(tt, analyzerBand(h, 22))
 		}
-		if ended == 0 && h.M.Peek(mark) == 57 {
+		if ended == 0 && h.M.Peek(mark) == 41 {
 			ended = h.M.Frame
 			assert.InDelta(tt, 66, ended-started, 1, "the partial tenth counts towards the end")
 			for i, level := range levels {
-				assert.Equal(tt, uint16(1<<level)-1, analyzerBand(h, 31-len(levels)+i), "tenth %d", i)
+				assert.Equal(tt, uint16(1<<level)-1, analyzerBand(h, 23-len(levels)+i), "tenth %d", i)
 			}
 		}
 		if ended != 0 && h.M.Frame == ended {
@@ -625,7 +707,7 @@ func TestKitGsWaveView(tt *testing.T) {
 		if ended != 0 && h.M.Frame == ended+6 {
 			assert.Equal(tt, 3, plays)
 			assert.True(tt, gs.Playing)
-			assert.Less(tt, h.M.Peek(mark), byte(57), "the mark from the start")
+			assert.Less(tt, h.M.Peek(mark), byte(41), "the mark from the start")
 			assert.NotContains(tt, gs.Commands, byte(0x60))
 			assert.Equal(tt, -1, h.Reason)
 			h.Key('x')
@@ -634,8 +716,8 @@ func TestKitGsWaveView(tt *testing.T) {
 	require.NoError(tt, h.Run(1000))
 	assert.NotZero(tt, ended)
 	assert.Equal(tt, testkit.ReasonEnd, h.Reason)
-	assert.Equal(tt, savedPosition, h.M.Bytes(positionLine, 8))
-	assert.Equal(tt, byte(0xE7), h.M.Peek(0x5798))
+	assert.Equal(tt, savedPosition, h.M.Bytes(positionLine, 6))
+	assert.Equal(tt, byte(0xE7), h.M.Peek(0x579A))
 }
 
 // A WAV's end with the looping off (QC's l): the sound stopped (#3A) and the next file, at the time mark's end (shown
@@ -647,14 +729,14 @@ func TestKitGsWaveEndNext(tt *testing.T) {
 		h.M.GS = gs
 		h.Music = testkit.MusicNoLoop
 		mark := testkit.Sym(tt, "playgs.sym", "gs.waveMark")
-		savedPosition := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+		savedPosition := []byte{1, 2, 3, 4, 5, 6}
 		h.M.Load(positionLine, savedPosition)
 		var started, ended int
 		h.OnFrame = func(h *testkit.Host) {
 			if started == 0 && gs.Playing {
 				started = h.M.Frame
 			}
-			if ended == 0 && h.M.Peek(mark) == 57 {
+			if ended == 0 && h.M.Peek(mark) == 41 {
 				ended = h.M.Frame
 			}
 		}
@@ -665,7 +747,7 @@ func TestKitGsWaveEndNext(tt *testing.T) {
 		require.NotZero(tt, ended, m.Name)
 		// 3000 samples at note 53's 1104.8 a second (11 048 a tenth: rounded): 0.27 s, 14 frames
 		assert.InDelta(tt, 14, ended-started, 1, m.Name)
-		assert.Equal(tt, savedPosition, h.M.Bytes(positionLine, 8), m.Name)
+		assert.Equal(tt, savedPosition, h.M.Bytes(positionLine, 6), m.Name)
 		assert.Empty(tt, h.Broken, m.Name)
 	}
 }
@@ -955,7 +1037,7 @@ func TestKitGsNextAfterStop(tt *testing.T) {
 	}
 }
 
-const positionLine = 0x51B8
+const positionLine = 0x51BA
 
 func TestKitGsPosition(tt *testing.T) {
 	file := mod("Orders", "M.K.", 40000)
@@ -963,7 +1045,7 @@ func TestKitGsPosition(tt *testing.T) {
 	gs := testkit.NewGS()
 	h := testkit.Start(tt, testkit.Pentagon512, false, "SONG.MOD", file, plugin(tt)...)
 	h.M.GS = gs
-	saved := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	saved := []byte{1, 2, 3, 4, 5, 6}
 	h.M.Load(positionLine, saved)
 	at := 0
 	var first, last, repeated, paused []byte
@@ -976,16 +1058,16 @@ func TestKitGsPosition(tt *testing.T) {
 		}
 		switch h.M.Frame - at {
 		case 8:
-			first = h.M.Bytes(positionLine, 8)
+			first = h.M.Bytes(positionLine, 6)
 			gs.Position, gs.Row = 3, 63
 		case 18:
-			last = h.M.Bytes(positionLine, 8)
+			last = h.M.Bytes(positionLine, 6)
 			gs.Position, gs.Row = 0, 0
 		case 29:
-			repeated = h.M.Bytes(positionLine, 8)
+			repeated = h.M.Bytes(positionLine, 6)
 			h.Key('p')
 		case 35:
-			paused = h.M.Bytes(positionLine, 8)
+			paused = h.M.Bytes(positionLine, 6)
 			assert.False(tt, gs.Playing)
 			h.Key('p')
 		case 39:
@@ -994,14 +1076,14 @@ func TestKitGsPosition(tt *testing.T) {
 		}
 	}
 	require.NoError(tt, h.Run(500))
-	require.Len(tt, first, 8)
-	require.Len(tt, last, 8)
+	require.Len(tt, first, 6)
+	require.Len(tt, last, 6)
 	assert.Equal(tt, byte(0x3F), first[0], "the stale module number must not become the position")
 	assert.Equal(tt, byte(0x2A), last[0], "the mark has passed the beginning")
-	assert.Equal(tt, byte(0xBF), last[7], "the last order is at the right edge")
+	assert.Equal(tt, byte(0xBF), last[5], "the last order is at the right edge")
 	assert.Equal(tt, first, repeated, "the order wraps")
 	assert.Equal(tt, repeated, paused, "the mark stays during the pause")
-	assert.Equal(tt, saved, h.M.Bytes(positionLine, 8), "the panel line is restored on exit")
+	assert.Equal(tt, saved, h.M.Bytes(positionLine, 6), "the panel line is restored on exit")
 	assert.Equal(tt, testkit.ReasonEnd, h.Reason)
 }
 
@@ -1044,7 +1126,7 @@ func TestKitGsPositionUnavailable(tt *testing.T) {
 			gs := testkit.NewGS()
 			h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.MOD", file, plugin(tt)...)
 			h.M.GS = gs
-			saved := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+			saved := []byte{1, 2, 3, 4, 5, 6}
 			h.M.Load(positionLine, saved)
 			at := 0
 			h.OnFrame = func(h *testkit.Host) {
@@ -1056,14 +1138,14 @@ func TestKitGsPositionUnavailable(tt *testing.T) {
 				}
 				switch h.M.Frame - at {
 				case 8:
-					assert.NotEqual(tt, saved, h.M.Bytes(positionLine, 8), "the first query drew the bar")
+					assert.NotEqual(tt, saved, h.M.Bytes(positionLine, 6), "the first query drew the bar")
 					if late {
 						gs.PositionDelay = 6 * 70000
 					} else {
 						gs.SilentPosition = true
 					}
 				case 25:
-					assert.Equal(tt, saved, h.M.Bytes(positionLine, 8), "the timeout hid the bar")
+					assert.Equal(tt, saved, h.M.Bytes(positionLine, 6), "the timeout hid the bar")
 					assert.True(tt, gs.Playing, "the song plays after the timeout")
 					if late {
 						assert.Equal(tt, 2, gs.PositionsRead, "the late reply was discarded before querying the bars")
@@ -1114,7 +1196,7 @@ func TestKitGsPositionKey(tt *testing.T) {
 
 // analyzerBand reads the 16 pixels of a band, from its bottom to the peak above it.
 func analyzerBand(h *testkit.Host, band int) uint16 {
-	x := 194 + band*2
+	x := 210 + band*2
 	mask := byte(0xC0 >> (x & 7))
 	var pixels uint16
 	for i := range 16 {
@@ -1133,13 +1215,16 @@ func TestKitGsNoteBars(tt *testing.T) {
 	gs.Volumes = [4]byte{64, 4, 0x94, 64}
 	h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.MOD", mod("Notes", "M.K.", 4000), plugin(tt)...)
 	h.M.GS = gs
-	stage := 0
+	stage, levels := 0, 0 // levels: the frame past the first #64, its bars drawn in the next one
 	h.OnFrame = func(h *testkit.Host) {
+		if levels == 0 && bytes.Contains(gs.Commands, []byte{0x64}) {
+			levels = h.M.Frame
+		}
 		switch {
-		case stage == 0 && bytes.Count(gs.Commands, []byte{0x64}) == 1:
+		case stage == 0 && levels != 0 && h.M.Frame == levels+1:
 			assert.Equal(tt, uint16(0xBFFF), analyzerBand(h, 0), "the loudest channel, peak above height 14")
-			assert.Equal(tt, uint16(0x005F), analyzerBand(h, 30), "the highest note and its repeat bit")
-			for i := 1; i < 30; i++ {
+			assert.Equal(tt, uint16(0x005F), analyzerBand(h, 22), "the highest note and its repeat bit")
+			for i := 1; i < 22; i++ {
 				assert.Zero(tt, analyzerBand(h, i), "band %d, no note for #7F", i)
 			}
 			gs.Notes = [4]byte{0x7F, 0x7F, 0x7F, 0x7F}
@@ -1181,7 +1266,7 @@ func TestKitGsNotePackets(tt *testing.T) {
 			}
 			h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.MOD", file, plugin(tt)...)
 			h.M.GS = gs
-			const pixel = 0x5798
+			const pixel = 0x579A
 			h.M.Poke(pixel, 0x09)
 			start := 0
 			h.OnFrame = func(h *testkit.Host) {
@@ -1202,7 +1287,7 @@ func TestKitGsNotePackets(tt *testing.T) {
 					gs.Position, gs.Row = 3, 63
 				case 45:
 					assert.Equal(tt, byte(0x09), h.M.Peek(pixel), "bars hidden and the panel pixels restored")
-					assert.Equal(tt, byte(0xBF), h.M.Peek(positionLine+7), "position still reaches the end")
+					assert.Equal(tt, byte(0xBF), h.M.Peek(positionLine+5), "position still reaches the end")
 					assert.True(tt, gs.Playing)
 					h.Key('x')
 				}
@@ -1219,6 +1304,95 @@ func TestKitGsNotePackets(tt *testing.T) {
 	}
 }
 
+// The card mixes nothing from a packet's command until its first byte is read: the plugin takes the reply in the same
+// frame. Without the order or the row queries between the packets, the frame that reads one gives no other command.
+// With them all, the bars keep their rate. A slow card's replies are taken on the next frame.
+func TestKitGsPacketRest(tt *testing.T) {
+	slow := map[byte]uint64{0x60: 50000, 0x61: 50000, 0x62: 50000, 0x63: 50000, 0x64: 50000}
+	for _, c := range []struct {
+		name   string
+		orders byte
+		card   func(gs *testkit.GS)
+		gap    int
+	}{
+		{"all the queries", 4, func(*testkit.GS) {}, 1},
+		{"no order count", 0, func(*testkit.GS) {}, 2},
+		{"an unusual order count", 200, func(*testkit.GS) {}, 2},
+		{"no order replies", 4, func(gs *testkit.GS) { gs.SilentPosition = true }, 2},
+		{"no row replies", 4, func(gs *testkit.GS) { gs.TelemetryLength = map[byte]int{0x61: 0} }, 2},
+		{"slow, all the queries", 4, func(gs *testkit.GS) { gs.Hold = slow }, 1},
+		{"slow, no order count", 0, func(gs *testkit.GS) { gs.Hold = slow }, 2},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			file := mod("Packets", "M.K.", 4000)
+			file[950] = c.orders
+			gs := testkit.NewGS()
+			c.card(gs)
+			checkPacketGaps(tt, file, gs, c.gap)
+		})
+	}
+}
+
+// checkPacketGaps plays file for 60 frames with the bars on: gap frames from each packet's command to the next command,
+// the reply taken in the command's frame (but a slow card's), a wait for the interrupt in each frame.
+func checkPacketGaps(tt *testing.T, file []byte, gs *testkit.GS, gap int) {
+	tt.Helper()
+	gs.Notes[0], gs.Volumes[0] = 0x24, 64
+	h := testkit.Start(tt, testkit.Spectrum128, false, "SONG.MOD", file, plugin(tt)...)
+	h.M.GS = gs
+	var gaps []int
+	packets, packet := 0, 0 // the packets' commands, the frame of the last one (0 past the next command)
+	out := h.M.OnOut
+	h.M.OnOut = func(port uint16, v byte) {
+		if byte(port) == 0xBB && gs.Playing && v >= 0x60 && v <= 0x64 {
+			if packet != 0 {
+				gaps = append(gaps, h.M.Frame-packet)
+				packet = 0
+			}
+			if v >= 0x63 {
+				packet = h.M.Frame
+				packets++
+			}
+		}
+		out(port, v)
+	}
+	// each frame gets to the wait for the next one: the longest work, in T-states from the interrupt
+	frame, worst := testkit.Sym(tt, "playgs.sym", "gs.frame"), uint64(0)
+	interrupt := uint64(0)
+	waits := 0
+	start := 0
+	h.M.Trace = func(pc uint16) {
+		if start != 0 && pc == frame && gs.Playing {
+			worst = max(worst, h.M.Ticks-interrupt)
+			waits++
+		}
+	}
+	h.OnFrame = func(h *testkit.Host) {
+		interrupt = h.M.Ticks
+		if start == 0 && gs.Playing {
+			start = h.M.Frame
+		}
+		if start != 0 && h.M.Frame == start+60 {
+			assert.True(tt, gs.Playing)
+			assert.InDelta(tt, 60, waits, 1, "a wait each frame")
+			assert.NotZero(tt, analyzerBand(h, 0), "the bars")
+			h.Key('x')
+		}
+	}
+	require.NoError(tt, h.Run(300))
+	require.Greater(tt, len(gaps), 10)
+	for _, got := range gaps {
+		assert.Equal(tt, gap, got, "frames from a packet's command to the next command")
+	}
+	if gs.Hold == nil {
+		assert.Less(tt, gs.Stalled/uint64(packets), uint64(1000), "T-states the card waits with a packet")
+	}
+	assert.Less(tt, worst, uint64(testkit.Spectrum128Ticks))
+	tt.Logf("the longest frame's work %d T-states, a packet's wait %d", worst, gs.Stalled/uint64(packets))
+	assert.Equal(tt, testkit.ReasonEnd, h.Reason)
+	assert.Empty(tt, h.Broken)
+}
+
 func TestKitGsPositionBoundary(tt *testing.T) {
 	file := mod("Pattern", "M.K.", 4000)
 	file[950] = 5
@@ -1232,19 +1406,19 @@ func TestKitGsPositionBoundary(tt *testing.T) {
 		orders := bytes.Count(gs.Commands, []byte{0x60})
 		switch {
 		case step == 0 && bytes.Count(gs.Commands, []byte{0x61}) == 1:
-			first = h.M.Bytes(positionLine, 8)
+			first = h.M.Bytes(positionLine, 6)
 			gs.Position, gs.Row = 4, 8 // #62 alone cannot distinguish the two orders
 			step++
 		case step == 1 && orders == 2:
-			assert.Equal(tt, first, h.M.Bytes(positionLine, 8), "the following order rejected the stale sample")
+			assert.Equal(tt, first, h.M.Bytes(positionLine, 6), "the following order rejected the stale sample")
 			step++
 		case step == 2 && orders == 3:
-			second = h.M.Bytes(positionLine, 8)
+			second = h.M.Bytes(positionLine, 6)
 			assert.NotEqual(tt, first, second, "the next sample locates the new pattern")
 			gs.Row = 54
 			step++
 		case step == 3 && orders == 5:
-			assert.NotEqual(tt, second, h.M.Bytes(positionLine, 8), "the mark advanced inside the order")
+			assert.NotEqual(tt, second, h.M.Bytes(positionLine, 6), "the mark advanced inside the order")
 			h.Key('x')
 			step++
 		}
@@ -1275,7 +1449,7 @@ func TestKitGsPositionOrderFallback(tt *testing.T) {
 				case 20:
 					gs.Position = 3
 				case 40:
-					assert.Equal(tt, byte(0xBF), h.M.Peek(positionLine+7), "order-only bar reaches the end")
+					assert.Equal(tt, byte(0xBF), h.M.Peek(positionLine+5), "order-only bar reaches the end")
 					assert.True(tt, gs.Playing)
 					h.Key('x')
 				}

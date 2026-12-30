@@ -13,7 +13,7 @@ remarkColour    equ 4           ;green
         module bas
 
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,0,0,0
+        pluginHeader Size,plugin.KindView,0,0,0,0
 Start
         ld a,(ListingWindow)
         cp #28

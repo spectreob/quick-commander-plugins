@@ -319,3 +319,25 @@ func TestBeforeLeave(tt *testing.T) {
 	assert.Equal(tt, testkit.ReasonError, h.Reason)
 	assert.Empty(tt, h.Broken)
 }
+
+// TestSigns: what of a tape asks for BASIC 128: the code's paging, BASIC's SAVE !"; not the bytes alike.
+func TestSigns(tt *testing.T) {
+	for _, c := range []struct {
+		name string
+		data []byte
+		is   bool
+	}{
+		{"none", []byte{0x3E, 0x10, 0xF8, 0x21, 0x00, 0x40}, false},
+		{"LD BC", []byte{0x01, 0xFD, 0x7F}, true},
+		{"OUT", []byte{0xD3, 0xFD}, true},
+		{"SAVE to the disk in memory", []byte("\xF8!\"hi\""), true},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			data := append(make([]byte, 300), c.data...)
+			file := append(tapBlock(0, make([]byte, 17)), tapBlock(0xFF, append(data, 0, 0, 0, 0))...)
+			h := run(tt, "GAME.TAP", file, testkit.Pentagon512.Pages, nil)
+			require.True(tt, h.Left)
+			assert.Equal(tt, c.is, h.M.Peek(trSym(tt, "tr.want128")) != 0)
+		})
+	}
+}

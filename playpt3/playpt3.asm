@@ -23,7 +23,7 @@ AyData          equ #BFFD
 StackRoom       equ 96          ;the view's calls, QC's fast functions, the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,0,0,0
+        pluginHeader Size,plugin.KindPlay,0,0,0,0
         module pts
 Start
         assert Start == plugin.Entry

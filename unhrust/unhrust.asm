@@ -59,7 +59,7 @@ WholeHighByte   equ #FF-30      ;this high byte of a long offset means: the real
 
         ifndef HRUST_WRITER
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,0,0,0
+        pluginHeader Size,plugin.KindConvert,0,0,0,0
         endif
 Start
         ifndef HRUST_WRITER
@@ -97,8 +97,9 @@ fileSized
         ld hl,(Window+BlockPacked)
         ld de,BlockHeader
         add hl,de               ;the block's length
-        jp c,NotMine
-        call WithinFile
+        ld a,0
+        adc a,a                 ;a full stored block and its header can reach 64K
+        call withinFileLong
         jp c,NotMine
         ld (blockLength),hl
         ld hl,(Window+BlockUnpacked)
@@ -140,11 +141,16 @@ hrust1Length
         jp Unpack1
 
 stored                          ;Hrust 2's flags bit 7 = 1: the data copied (HL their length, within the block's)
-        call dataLength
         ld de,(Window+BlockPacked)
         ex de,hl
-        sbc hl,de               ;(CF 0: dataLength's)
+        or a
+        sbc hl,de
         jp c,NotMine            ;past the block
+        ex de,hl
+        ifdef HRUST_WRITER
+        jp un.WriteStored
+        else
+        call dataLength
         call prepareInput
         ld bc,BlockHeader
         add hl,bc
@@ -153,17 +159,22 @@ stored                          ;Hrust 2's flags bit 7 = 1: the data copied (HL 
         call putStored
         ld bc,(unpacked)
         jp Given
+        endif
 
 ; WithinFile: CF if HL (a block's length) is past the 24-bit file length (IX and its low word BC); else Z if the
-; block is at most 255 bytes shorter. Keeps BC and HL.
+; block is at most 255 bytes shorter. withinFileLong includes A as the block length's high byte. Keeps BC and HL.
 WithinFile
+        xor a
+withinFileLong
+        ld (blockLengthHigh),a
+        ld d,a
         ld a,c
         sub l
         ld a,b
         sbc a,h
         ld e,a
         ld a,(ix+plugin.BlockLength+2)
-        sbc a,0
+        sbc a,d
         ret c
         or e
         ret
@@ -175,6 +186,9 @@ packedSize
         dec d
         ret nz
         ld d,a
+        ld a,(blockLengthHigh)
+        or a
+        ret nz
         ld a,e
         cp d
         jp c,NotMine
@@ -239,15 +253,18 @@ prepareStream
         ld a,(ix+plugin.BlockEsx)
         cp plugin.InPages
         jp z,NotMine
-        ld hl,BufferSize
         ld de,(blockLength)
+        ld a,(blockLengthHigh)
         or a
+        jr nz,streamLength
+        ld hl,BufferSize
         sbc hl,de
         jp nc,NotMine           ;a small block with more padding than the window backup can hold
+streamLength
         ex de,hl
         ld de,ChunkSize
         or a
-        sbc hl,de
+        sbc hl,de               ;after the initial portion the remainder fits in 16 bits
         ld (BytesLeft),hl
         ld hl,ChunkBlocks
         ld (nextBlock),hl
@@ -331,7 +348,11 @@ ReadPortion
         ld c,0
         ld d,high Portion
         ld a,plugin.FnRead
+        ifdef HRUST_WRITER
+        call un.GuardCall
+        else
         call plugin.Call
+        endif
         pop de
         ret c
         ex de,hl
@@ -343,6 +364,7 @@ ReadPortion
         ccf
         ret
 
+        ifndef HRUST_WRITER
 ; putStored copies BC bytes into the output pages, reading another portion only when the current one is spent.
 putStored
         push de
@@ -372,6 +394,7 @@ storedLast
         pop hl
         pop de
         jp Put
+        endif
 
 ; A large block has produced its implicit literal (or copied stored bytes) by the time its first Refill is needed.
 ; A small block's window is saved in Buffer. Restore a large block's window from the medium before passing it on.
@@ -500,10 +523,13 @@ limitPage                       ;its page
         db 0
 lastData        ds lastBytes
 blockLength     dw 0
+blockLengthHigh db 0
 InputEnd        dw 0
 BytesLeft       dw 0
 nextBlock       dw 0
+        ifndef HRUST_WRITER
 storedLeft      dw 0
+        endif
 streamed        db 0
 WordTail        db 0
 

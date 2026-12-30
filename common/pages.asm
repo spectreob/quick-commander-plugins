@@ -6,7 +6,7 @@
 ; in page k: ReadFrom pages in those asked for where they lie, FnRead has none of them. The files of common/ have no
 ; module of their own: a plugin includes them in its module.
 
-; HasPages: NC if the plugin has A pages at least (ValPages; an earlier QC's error: CF); the file's place noted for
+; HasPages: NC if the plugin has A pages at least (ValPages); the file's place noted for
 ; ReadFrom (IX its block: BlockEsx). Spoils AF, E, HL.
 HasPages
         ld e,a
@@ -14,7 +14,6 @@ HasPages
         ld (FileEsx),a
         ld a,plugin.ValPages
         call plugin.Get
-        ret c
         ld a,h
         or a
         ret nz                  ;256 and more (NC: OR's)

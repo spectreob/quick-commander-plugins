@@ -30,6 +30,9 @@ type GS struct {
 	in, out  byte
 	queue    []byte // the answer's bytes past out
 	packet   bool   // HSEND blocks command processing until the MOD packet has been read
+	last     int    // the queue of a packet with no byte read
+	since    uint64 // the ticks of the last command's write, by the state's read before it
+	Stalled  uint64 // T-states from the packets' commands to their first bytes' reads: the card mixes nothing then
 	loading  bool
 	handle   byte
 	busy     uint64 // no command taken till then (T-states)
@@ -47,7 +50,7 @@ type GS struct {
 	TelemetryLength map[byte]int // a reply shortened to this length, 0 for no reply
 }
 
-// NewGS is a basic General Sound: 128K (3 pages, 112K for modules), its commands at once.
+// NewGS is a 128K card (3 pages, 112K for modules), with commands processed at once.
 func NewGS() *GS { return &GS{Pages: 3, Total: 112 * 1024} }
 
 // Read and Write are the status, command and data ports.
@@ -56,6 +59,9 @@ func (g *GS) Read(port byte, ticks uint64) byte {
 	case 0xBB:
 		return g.state(ticks)
 	case 0xB3:
+		if g.packet && len(g.queue) == g.last {
+			g.Stalled += ticks - g.since
+		}
 		return g.readData()
 	default:
 		return 0xFF
@@ -119,7 +125,7 @@ func (g *GS) writeData(v byte) {
 
 func (g *GS) writeCommand(v byte) {
 	g.Held = false
-	g.pending, g.command, g.wait = v, true, g.Lag
+	g.pending, g.command, g.wait, g.since = v, true, g.Lag, g.ticks
 	g.positionAt, g.positionReady = 0, false
 	if h := g.Hold[v]; h > 0 && g.ticks+h > g.busy {
 		g.busy = g.ticks + h
@@ -143,7 +149,7 @@ func (g *GS) telemetry(command byte, packet ...byte) {
 	}
 	if len(packet) != 0 {
 		g.answer(packet...)
-		g.packet = command >= 0x63
+		g.packet, g.last = command >= 0x63, len(g.queue)
 	}
 }
 

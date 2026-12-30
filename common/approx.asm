@@ -15,7 +15,7 @@ ApproxSign
         sub #1A-#10             ;the bottom third: its first pixel line
         ld d,a
         ld e,#FF                ;row 23 (7*32), column 31
-        ld hl,approxPixels
+        ld hl,ApproxPixels
         ld b,8
 approxLine
         ld a,(hl)
@@ -27,7 +27,7 @@ approxLine
         if low $ > 256-8        ;the 8 bytes within one page: their users index them by L alone
         ds 256-low $
         endif
-approxPixels
+ApproxPixels
         db %00000000
         db %00110010
         db %01001100

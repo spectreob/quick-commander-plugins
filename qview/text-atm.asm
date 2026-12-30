@@ -1,21 +1,21 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; The text renderer for ATM2 and Baseconf. QC supplies the paging and video calls.
+; The text renderer for ATM2 and BaseConf. QC supplies the paging and video calls.
 AtmLines        equ screenRows+1
         include "../common/atm-text.asm"
 atmPlane        equ AtmLines*AtmLane
 atmSavedSize    equ 4*atmPlane+AtmShadowSize
 atmGap          equ 1            ;leave one slot between the file window and the remaining cached pages
 atmBank         equ 5            ;slot 0 and slots 2..4 serve the text window
-atmMinPages     equ 16           ;smaller ATMs leave fewer slots and use QC's low-memory page layout
 AtmParked       equ #4000
 atmMainSaved    equ #C000+atmSavedSize
 atmMainSize     equ #1B00
 atmScratch      equ #C800       ;outside all text lanes, both on bank 7 and on bank 3
 atmScratchSize  equ #1000
-atmBackup       equ 6           ;two programs of writes; file cache uses slots 0 and 2..4
 atmScratchSaved equ atmMainSaved+atmMainSize
         assert AtmParked+atmSavedSize <= #5800 && atmScratchSaved+atmScratchSize <= #10000
+
+        include "text-late.asm"
 
 ; Install a blank text screen and park the original bytes in the main screen's pixel area.
 wideOn
@@ -51,6 +51,7 @@ TxtExit
         ld a,(atmActive)
         or a
         call nz,atmEndView
+        call LatePut
         pop af
         jp plugin.Exit
 
@@ -87,11 +88,16 @@ atmReadOwn
         ld hl,plugin.Call
         jr atmSlow
 TxtPut
+        call LateKeep
         push hl
         ld hl,plugin.Put
 atmSlow
         ld (atmInvoke),hl
         pop hl
+; QC leaves the text on: pages 3 and 7 are the viewer's (plugin.HostScreensFree). It shows the Spectrum's
+; black screen itself for a question on a disk error.
+atmInvoke equ $+1
+        call plugin.Call
         push af
         ld a,(atmActive)
         or a
@@ -99,46 +105,17 @@ atmSlow
         push bc
         push de
         push hl
-        call atmSaveProgram
-        call atmRestoreOriginalScratch
-        call atmRestoreParked
-        call atmRestorePages
-        ld de,#C000
-        ld hl,AtmParked
-        ld bc,atmSavedSize
-        call atmCopySaved
-        ld bc,#1800             ;only QC's progress or dialog paints visible attributes
-        call atmRestoreMain
+        ld a,(#5AE0)            ;a question colours line 23
+        or a
+        call nz,atmTextAgain
         pop hl
         pop de
         pop bc
-        pop af
-atmInvoke equ $+1
-        call plugin.Call
-        push af
-        push bc
-        push de
-        push hl
-        call atmFrameBack
-        call atmBlack
-        call atmShowText
-        call atmParkBackup
-        call atmStoreOriginalScratch
-        call atmRestoreProgram
-        pop hl
-        pop de
-        pop bc
-        pop af
-        ret
 atmInactive
         pop af
-        push hl
-        ld hl,(atmInvoke)
-        ex (sp),hl
         ret
 
 atmRestoreParked
-atmFrameBack
         ld de,AtmParked
         ld hl,#C000
         ld bc,atmSavedSize
@@ -165,8 +142,12 @@ atmBlack
         ret
 
 ; Prepare the shadow screen in ZX mode with its bitmap attributes black.
+atmTextAgain
+        call atmBlack
+        jr atmTextMode
 atmShowText
         call AtmExchange
+atmTextMode
         ld a,plugin.FnScreenSecond
         call plugin.Call
         ld e,AtmModeText
@@ -177,7 +158,6 @@ atmEndView
         call atmRestoreParked
         call atmRestorePages
         ld bc,atmMainSize
-atmRestoreMain
         ld hl,atmMainSaved
         ld de,#4000
         jp atmCopySaved
@@ -374,7 +354,7 @@ atmPrintCode
         inc e
         djnz atmPrintNext
         jp AtmBackPage
-atmActive       db 0
+atmActive       db 0            ;1 the text is on
         include "text-wide.asm"
 
 widePaintRow
@@ -424,22 +404,10 @@ atmStageRow
         include "text-cell.asm"
         include "text-atm-commit.asm"
 
-; The pointer is a colour complement on one cell. A second call restores the attribute before any screen update.
-MousePointer
-        ld a,(MouseVisible)
-        or a
-        ret z
-        call wideMouseCoords
-        call AtmCell
-        ld a,h
-        xor #20                 ;attributes use the opposite plane from the codes
-        ld h,a
-        bit 0,e
-        jr z,atmPointerAt
-        inc hl                  ;odd attributes begin one byte later
-atmPointerAt
-        call AtmAttrPage
-        ld a,(hl)
-        xor #3F                 ;complement ink and paper, keep their brightness bits
-        ld (hl),a
-        jp AtmBackPage
+MouseCellGlyph  equ "<"         ;the hardware character ROM supplies the shape
+MouseCellMap    equ AtmCharPage
+MouseCellEnd    equ AtmBackPage
+MouseCellAddress
+        call AtmCharPage
+        jp AtmCell
+        include "../common/view-pointer-cell.asm"

@@ -39,6 +39,16 @@ func edited(tt *testing.T, c testkit.Clone, file []byte, keys ...any) *testkit.H
 	return h
 }
 
+// withPanels is edited on "hello" with no keys, in a panel of the kind medium that can do can.
+func withPanels(tt *testing.T, c testkit.Clone, medium, can byte) *testkit.Host {
+	tt.Helper()
+	h := testkit.Start(tt, c, false, "TEXT.TXT", []byte("hello\r"), "SYS/QC/PLUGINS/MENU.INI", []byte("TED:txt\r\n"), "SYS/QC/PLUGINS/TED", testkit.Plugin(tt, "TED"))
+	h.Panels = make([]byte, testkit.PanelsSize)
+	h.Panels[testkit.PanelsMedium], h.Panels[testkit.PanelsCan] = medium, can
+	require.NoError(tt, h.Run(5))
+	return h
+}
+
 // press gives the keys one a frame and runs on till the editor has drawn after the last (or has ended).
 func press(tt *testing.T, h *testkit.Host, keys ...any) {
 	tt.Helper()
@@ -88,12 +98,16 @@ func TestKitEdNewText(tt *testing.T) {
 	press(tt, h)
 	assert.True(tt, strings.HasPrefix(row(h, 22), "New file "), "%q", row(h, 22))
 	assert.Empty(tt, text(tt, h))
-	h.Answers = []string{"NOTE.TXT"}
 	press(tt, h, "hi", keyGraph)
+	assert.Equal(tt, "Save file: _       \xF3", row(h, 23), "an empty field")
+	press(tt, h, "NOTE", keyGraph, "TXT", keyEnter)
 	require.True(tt, h.Published, "the file made: %q", row(h, 23))
-	assert.Equal(tt, "\x01NOTE.TXT", string(h.Created[:9]), "the answer's name")
+	assert.Equal(tt, "\x05NOTE    TXT", string(h.Created[:12]), "the answer's name")
 	assert.Equal(tt, "hi", string(h.Written))
 	assert.Equal(tt, "Saved.", row(h, 23))
+	press(tt, h, "!", keyGraph)
+	assert.Equal(tt, "hi!", string(h.Written), "the named file again, no question")
+	assert.True(tt, strings.HasPrefix(row(h, 22), "NOTE.TXT "), row(h, 22))
 }
 
 // A text shown a line a row from the top (CR, LF and CR LF line ends all), line 22 the name and the cursor's place,
@@ -160,7 +174,7 @@ func TestKitEdExtendShifts(tt *testing.T) {
 			if c.help {
 				assert.Equal(tt, "Editor help", row(h, 0))
 			} else {
-				assert.Equal(tt, []string{"Save file: "}, h.Prompts)
+				assert.Contains(tt, row(h, 23), "Save file: ")
 			}
 		})
 	}
@@ -237,6 +251,45 @@ func TestKitEdLines(tt *testing.T) {
 	assert.Empty(tt, h.Broken)
 }
 
+// Delete at the start of the screen's top line, the text scrolled: the line joined to the one above, which is the top
+// one then, the rows and the line's number right. A deleted character that leaves a CR and an LF of two line ends side
+// by side in the top row does not stop the next key.
+func TestKitEdDeleteTopRow(tt *testing.T) {
+	for _, end := range []string{"\r", "\n", "\r\n"} {
+		tt.Run(fmt.Sprintf("%q", end), func(tt *testing.T) {
+			var file strings.Builder
+			for i := range 60 {
+				fmt.Fprintf(&file, "line %d%s", i, end)
+			}
+			keys := []any{0xC8} // the text's end: the empty last line on the bottom row
+			for range 21 {
+				keys = append(keys, keyUp)
+			}
+			h := edited(tt, testkit.Pentagon512, []byte(file.String()), keys...)
+			require.Equal(tt, "line 39", row(h, 0))
+			require.Contains(tt, row(h, 22), "L   40 C    1")
+			press(tt, h, keyDelete)
+			assert.Equal(tt, strings.Replace(file.String(), "line 38"+end, "line 38", 1), string(text(tt, h)))
+			assert.Contains(tt, row(h, 22), "L   39 C    8 *")
+			assert.Equal(tt, []string{"line 38line 39", "line 40", "line 59", ""}, []string{row(h, 0), row(h, 1), row(h, 20), row(h, 21)})
+			press(tt, h, keyUp)
+			assert.Contains(tt, row(h, 22), "L   38 C    8 *", "the keys go on")
+			assert.Empty(tt, h.Broken)
+		})
+	}
+	tt.Run("a CR and an LF met", func(tt *testing.T) {
+		file := strings.Repeat("x\r", 30) + "A\n" + strings.Repeat("y\r", 30)
+		h := edited(tt, testkit.Pentagon512, []byte(file), 0xC8)
+		for range 31 {
+			press(tt, h, keyUp)
+		}
+		require.Equal(tt, "A", row(h, 0))
+		press(tt, h, keyRight, keyDelete, keyUp, "z")
+		assert.Equal(tt, strings.Replace(file, "x\rA\n", "zx\r\n", 1), string(text(tt, h)), "the keys go on")
+		assert.Empty(tt, h.Broken)
+	})
+}
+
 // A line past the screen's 51 columns: the cursor going past the right edge moves the rows sideways (it at column 38
 // then: 13 columns on), back past the left edge moves them back (it at column 12 then, or the line's start).
 func TestKitEdShift(tt *testing.T) {
@@ -275,14 +328,11 @@ func TestKitEdSave(tt *testing.T) {
 	assert.True(tt, strings.HasPrefix(row(h, 23), "Ext S  Save  Ext F  Find  Ext H  Help  Edit  Exit"), "keys restored")
 
 	h = edited(tt, testkit.Spectrum128, []byte("hello\r"), "A", keyGraph)
-	assert.Nil(tt, h.Created)
-	assert.Equal(tt, "Not saved: too little memory.", row(h, 23))
+	assert.True(tt, h.Published, "one work page is enough")
+	assert.Equal(tt, "Ahello\r", string(h.Written))
+	assert.Equal(tt, "Saved.", row(h, 23))
 
-	h = testkit.Start(tt, testkit.Pentagon512, false, "TEXT.TXT", []byte("hello\r"), "SYS/QC/PLUGINS/MENU.INI", []byte("TED:txt\r\n"), "SYS/QC/PLUGINS/TED",
-		testkit.Plugin(tt, "TED"))
-	h.InputErr = testkit.ErrCancelled
-	require.NoError(tt, h.Run(5))
-	press(tt, h, "A", keyExtend, "s")
+	h = edited(tt, testkit.Pentagon512, []byte("hello\r"), "A", keyExtend, "s", keyEdit)
 	assert.False(tt, h.Published)
 	assert.Equal(tt, "Not saved.", row(h, 23))
 	assert.Contains(tt, row(h, 22), "*")
@@ -291,14 +341,12 @@ func TestKitEdSave(tt *testing.T) {
 
 // A place that takes no writing: "Not saved: read only." On 48K (one page, no direct paging) the panel without
 // PanelCanWrite (a drive's under esxDOS), not "too little memory". On 128K FnCreate's ErrNotAllowed (Graph) and the
-// panel without it for Save as (savefile.Target), not "the disk failed".
+// panel without it for Save as (placeGet, past the name), not "the disk failed".
 func TestKitEdSaveReadOnly(tt *testing.T) {
 	tt.Run("48K, PanelCanWrite cleared", func(tt *testing.T) {
-		h := edited(tt, testkit.Spectrum128, []byte("hello\r"), "A")
+		h := withPanels(tt, testkit.Spectrum128, 0, testkit.PanelSinglePlace|testkit.PanelCanRun)
 		h.NoDirectPaging = true
-		h.Panels = make([]byte, testkit.PanelsSize)
-		h.Panels[testkit.PanelsCan] = testkit.PanelSinglePlace | testkit.PanelCanRun
-		press(tt, h, keyGraph)
+		press(tt, h, "A", keyGraph)
 		assert.Nil(tt, h.Created)
 		assert.Equal(tt, "Not saved: read only.", row(h, 23))
 		assert.Contains(tt, row(h, 22), "*", "the edit is still unsaved")
@@ -312,12 +360,9 @@ func TestKitEdSaveReadOnly(tt *testing.T) {
 		assert.Equal(tt, "Not saved: read only.", row(h, 23))
 		assert.Contains(tt, row(h, 22), "*", "the edit is still unsaved")
 
-		h = edited(tt, testkit.Pentagon512, []byte("hello\r"), "A")
-		h.Panels = make([]byte, testkit.PanelsSize)
-		h.Panels[testkit.PanelsCan] = testkit.PanelCanRun
-		press(tt, h, keyExtend, "s")
+		h = withPanels(tt, testkit.Pentagon512, 0, testkit.PanelCanRun)
+		press(tt, h, "A", keyExtend, "s", keyEnter)
 		assert.Nil(tt, h.Created)
-		assert.Empty(tt, h.Prompts, "no name asked")
 		assert.Equal(tt, "Not saved: read only.", row(h, 23))
 		assert.Empty(tt, h.Broken)
 	})
@@ -375,31 +420,96 @@ func TestKitEdTooLong(tt *testing.T) {
 }
 
 func TestKitEdReplace(tt *testing.T) {
-	h := testkit.Start(tt, testkit.Pentagon512, false, "TEXT.TXT", []byte("hello\r"), "SYS/QC/PLUGINS/MENU.INI", []byte("TED:txt\r\n"), "SYS/QC/PLUGINS/TED",
-		testkit.Plugin(tt, "TED"))
+	h := edited(tt, testkit.Pentagon512, []byte("hello\r"), "A", keyExtend, "s")
 	h.CreateErr = testkit.ErrExists
-	h.Answers = []string{"OTHER   .TXT", "y"}
-	require.NoError(tt, h.Run(5))
-	press(tt, h, "A", keyExtend, "s")
+	assert.Equal(tt, "Save file: _EXT    \xF3TXT", row(h, 23), "the file's name offered")
+	press(tt, h, "OTHER", keyEnter)
+	assert.Contains(tt, []string{"Replace? _", "Replace? N"}, row(h, 23))
+	press(tt, h, "y", keyEnter)
 	require.True(tt, h.Published)
-	assert.Equal(tt, []string{"Save file: ", "Replace? "}, h.Prompts)
+	assert.Empty(tt, h.Prompts, "QC asks nothing")
 	assert.Equal(tt, byte(testkit.CreateHere|testkit.CreateReplace), h.Created[0])
 	assert.Equal(tt, "Ahello\r", string(h.Written))
 }
 
 func TestKitEdSameFatName(tt *testing.T) {
-	h := edited(tt, testkit.Pentagon512, []byte("hello"), "A")
-	h.Panels = make([]byte, testkit.PanelsSize)
-	h.Panels[testkit.PanelsMedium] = 1 // PanelFolder
-	h.Panels[testkit.PanelsCan] = testkit.PanelCanWrite
+	h := withPanels(tt, testkit.Pentagon512, 1, testkit.PanelCanWrite) // PanelFolder
 	h.CreateErr = testkit.ErrExists
-	h.Answers = []string{"text    .txt"}
-	press(tt, h, keyExtend, "s")
+	press(tt, h, "A", keyExtend, "s", "text", keyGraph, "txt", keyEnter)
 	require.True(tt, h.Published)
-	assert.Equal(tt, []string{"Save file: "}, h.Prompts)
 	assert.Equal(tt, byte(testkit.CreateHere|testkit.CreateReplace|testkit.CreateSized), h.Created[0])
 	assert.Equal(tt, "TEXT    TXT\x00\x80", string(h.Created[1:]))
 	assert.EqualValues(tt, len(h.Written), h.CreateSize)
+}
+
+// A folder's writer refuses (ErrParameter) the file's own save where its name in the panel is only the short one of a
+// long one: "read only", as a place that takes no writing; a name asked for that it can't take: "Not saved.".
+// Neither is the disk's failure, and the text stays unsaved.
+func TestKitEdRefusedName(tt *testing.T) {
+	for _, c := range []struct {
+		name string
+		keys []any
+		told string
+	}{
+		{"its own save", []any{"A", keyGraph}, "Not saved: read only."},
+		{"a name asked for", []any{"A", keyExtend, "s", "OTHER", keyEnter}, "Not saved."},
+	} {
+		tt.Run(c.name, func(tt *testing.T) {
+			h := withPanels(tt, testkit.Pentagon512, 1, testkit.PanelCanWrite) // PanelFolder
+			h.CreateErr = testkit.ErrParameter
+			press(tt, h, c.keys...)
+			assert.False(tt, h.Published)
+			assert.Equal(tt, c.told, row(h, 23))
+			assert.Contains(tt, row(h, 22), "*", "the edit is still unsaved")
+			assert.Empty(tt, h.Broken)
+		})
+	}
+}
+
+// A new file of a folder gets a name of FAT's: its letters capitals, a space and the signs FAT doesn't take "_".
+func TestKitEdNewFatName(tt *testing.T) {
+	h := withPanels(tt, testkit.Pentagon512, 1, testkit.PanelCanWrite) // PanelFolder
+	press(tt, h, "A", keyExtend, "s", "my note", keyGraph, "doc", keyEnter)
+	require.True(tt, h.Published, row(h, 23))
+	assert.Equal(tt, "MY_NOTE DOC", string(h.Created[1:12]))
+}
+
+// Past a save under another name the editor edits that file: line 22 names it, Graph and an exit's Y write it with no
+// question and Save as offers it. A refused one keeps the file edited till then. A drive's file keeps its extension's
+// last two characters as its start address, #8000 with none.
+func TestKitEdSaveAs(tt *testing.T) {
+	own := byte(testkit.CreateHere | testkit.CreateReplace | testkit.CreateSized)
+	h := edited(tt, testkit.Pentagon512, []byte("hello\r"), "A", keyExtend, "s", "OTHER", keyGraph, "DOC", keyEnter)
+	require.True(tt, h.Published)
+	assert.Equal(tt, "\x05OTHER   DOCOC", string(h.Created))
+	assert.True(tt, strings.HasPrefix(row(h, 22), "OTHER.DOC "), row(h, 22))
+	assert.NotContains(tt, row(h, 22), "*")
+	press(tt, h, "B", keyGraph)
+	assert.Equal(tt, string(own)+"OTHER   DOCOC", string(h.Created), "Graph writes the new file")
+	assert.Equal(tt, "ABhello\r", string(h.Written))
+	press(tt, h, keyExtend, "s")
+	assert.Equal(tt, "Save file: _THER   \xF3DOC", row(h, 23), "its name offered")
+
+	h.CreateErr = testkit.ErrFull
+	press(tt, h, "THIRD", keyEnter)
+	assert.Equal(tt, "Not saved: disk full.", row(h, 23))
+	assert.True(tt, strings.HasPrefix(row(h, 22), "OTHER.DOC "), row(h, 22))
+	h.CreateErr = testkit.ErrExists
+	press(tt, h, keyExtend, "s", "THIRD", keyEnter, "n", keyEnter)
+	assert.Equal(tt, "Not saved.", row(h, 23))
+	assert.True(tt, strings.HasPrefix(row(h, 22), "OTHER.DOC "), row(h, 22))
+	press(tt, h, keyExtend, "s", "FOURTH", keyGraph, "C  ", keyEnter, "y", keyEnter)
+	assert.Equal(tt, "\x03FOURTH  C  \x00\x80", string(h.Created), "a taken name replaced")
+	assert.True(tt, strings.HasPrefix(row(h, 22), "FOURTH.C "), row(h, 22))
+	h.CreateErr = 0
+	press(tt, h, "C", keyEdit, "y")
+	assert.Equal(tt, testkit.ReasonEnd, h.Reason)
+	assert.Equal(tt, string(own)+"FOURTH  C  \x00\x80", string(h.Created), "the exit's Y writes it")
+	assert.Equal(tt, "ABChello\r", string(h.Written))
+	assert.Empty(tt, h.Broken)
+
+	h = edited(tt, testkit.Pentagon512, []byte("hello\r"), "A", keyExtend, "s", "OTHER", keyEnter, keyEdit)
+	assert.Equal(tt, testkit.ReasonEnd, h.Reason, "saved: no question at the exit")
 }
 
 // Ext D takes the cursor's line with its line end (as nano's ^K), the cursor at the start of the line in its place;
@@ -464,28 +574,33 @@ func TestKitEdPages(tt *testing.T) {
 	assert.Empty(tt, h.Broken)
 }
 
-// Ext F finds a text (QC's field "Find: ", the last one in it) from the cursor on, Latin letters in either case, the
+// Ext F finds a text (the field "Find: " in the keys' row) from the cursor on, Latin letters in either case, the
 // next one on a repeat; "Not found." past the last, the cursor kept. Ext G goes to a line's start: 0 the first, a
 // number past the lines the last; its line in the screen's middle if it was off the screen.
 func TestKitEdFind(tt *testing.T) {
 	h := edited(tt, testkit.Spectrum128, []byte("alpha\nthe NeEdLe one\nbeta\nneedle two\r\nNEEDLE"))
-	h.Answers = []string{"needle"}
-	press(tt, h, keyExtend, "f")
-	assert.Equal(tt, []string{"Find: "}, h.Prompts)
+	find := func(text string) {
+		press(tt, h, keyExtend, "f")
+		assert.Equal(tt, "Find: _", row(h, 23), "the field emptied")
+		assert.NotEmpty(tt, row(h, 0), "the text stays")
+		press(tt, h, text, keyEnter)
+	}
+	find("needle")
 	assert.Contains(tt, row(h, 22), "L    2 C    5", "either case")
-	press(tt, h, keyExtend, "f")
+	find("")
 	assert.Contains(tt, row(h, 22), "L    4 C    1", "the field's last text: the next one")
-	press(tt, h, keyExtend, "f")
+	find("")
 	assert.Contains(tt, row(h, 22), "L    5 C    1", "the text's last bytes")
-	press(tt, h, keyExtend, "f")
+	find("")
 	assert.Equal(tt, "Not found.", row(h, 23))
 	assert.Contains(tt, row(h, 22), "L    5 C    1", "the cursor kept")
-	h.Answers = []string{"ALPHA"}
-	press(tt, h, keyUp, keyExtend, "f")
+	press(tt, h, keyUp)
+	find("ALPHA")
 	assert.Equal(tt, "Not found.", row(h, 23), "behind the cursor")
-	h.InputErr = testkit.ErrCancelled
-	press(tt, h, keyExtend, "f")
+	press(tt, h, keyExtend, "f", "n", keyEdit)
 	assert.Contains(tt, row(h, 22), "L    4 C    1", "cancelled: kept")
+	assert.True(tt, strings.HasPrefix(row(h, 23), "Ext S"), "the keys back")
+	assert.Empty(tt, h.Prompts, "QC asks nothing")
 	assert.Empty(tt, h.Broken)
 
 	h = edited(tt, testkit.Spectrum128, numbered(60))
@@ -493,41 +608,34 @@ func TestKitEdFind(tt *testing.T) {
 		answer    string
 		line, top int
 	}{{"40", 40, 29}, {"7", 7, 1}, {"999", 60, 39}, {"0", 1, 1}, {"99999", 60, 39}, {"12345", 60, 39}, {"1", 1, 1}} {
-		h.Answers = []string{c.answer}
 		press(tt, h, keyExtend, "g")
+		assert.Equal(tt, "Go to line: _", row(h, 23))
+		press(tt, h, c.answer, keyEnter)
 		assert.Contains(tt, row(h, 22), fmt.Sprintf("L%5d C    1", c.line), c.answer)
 		assert.Equal(tt, fmt.Sprintf("L%d", c.top), row(h, 0), c.answer)
 	}
-	assert.Equal(tt, "Go to line: ", h.Prompts[0])
 	assert.Empty(tt, h.Broken)
 }
 
-// TestKitEdFieldsEmptied: Ext F's and Ext G's fields are emptied before QC asks, the answer typed over them (QC's
-// field keeps the text past it): a short text after a long one is found, a small line's number after a big one goes
-// there. Enter on Ext F's empty field finds the last text again (after a cancel too), with none it does nothing;
+// TestKitEdFieldsEmptied: Ext F's and Ext G's fields are emptied before the question: a short text after a long one is
+// found, a small line's number after a big one goes there. Enter on Ext F's empty field finds the last text again (after a cancel too), with none it does nothing;
 // Enter on Ext G's empty field keeps the cursor.
 func TestKitEdFieldsEmptied(tt *testing.T) {
 	h := edited(tt, testkit.Spectrum128, []byte("alpha needle beta\nneedle\nzeta\nneedle"))
-	h.Answers = []string{""}
-	press(tt, h, keyExtend, "f")
+	press(tt, h, keyExtend, "f", keyEnter)
 	assert.Contains(tt, row(h, 22), "L    1 C    1", "no text yet: nothing")
 	assert.NotEqual(tt, "Not found.", row(h, 23))
 	for _, c := range []struct {
 		answer    string
 		line, col int
 	}{{"alpha needle", 1, 1}, {"needle", 1, 7}, {"", 2, 1}} {
-		h.Answers = []string{c.answer}
-		press(tt, h, keyExtend, "f")
+		press(tt, h, keyExtend, "f", c.answer, keyEnter)
 		assert.Contains(tt, row(h, 22), fmt.Sprintf("L%5d C%5d", c.line, c.col), "%q", c.answer)
 	}
-	h.InputErr = testkit.ErrCancelled
-	press(tt, h, keyExtend, "f")
+	press(tt, h, keyExtend, "f", "zeta", keyEdit)
 	assert.Contains(tt, row(h, 22), "L    2 C    1", "cancelled: kept")
-	h.InputErr = 0
-	h.Answers = []string{""}
-	press(tt, h, keyExtend, "f")
+	press(tt, h, keyExtend, "f", keyEnter)
 	assert.Contains(tt, row(h, 22), "L    4 C    1", "the last text kept through the cancel")
-	assert.Equal(tt, []string{"Find: "}, slices.Compact(h.Prompts))
 	assert.Empty(tt, h.Broken)
 
 	h = edited(tt, testkit.Spectrum128, numbered(60))
@@ -535,8 +643,9 @@ func TestKitEdFieldsEmptied(tt *testing.T) {
 		answer string
 		line   int
 	}{{"100", 60}, {"5", 5}, {"", 5}, {"x", 1}} {
-		h.Answers = []string{c.answer}
 		press(tt, h, keyExtend, "g")
+		assert.Equal(tt, "Go to line: _", row(h, 23))
+		press(tt, h, c.answer, keyEnter)
 		assert.Contains(tt, row(h, 22), fmt.Sprintf("L%5d C    1", c.line), "%q", c.answer)
 	}
 	assert.Empty(tt, h.Broken)
@@ -643,6 +752,25 @@ func TestKitEdRussian(tt *testing.T) {
 	assert.Equal(tt, "Привет МИР жёхъэ.1ё\r", string(text(tt, h)), "Delete: Ё, then the comma")
 	assert.Equal(tt, cp866("Привет МИР жехъэ.1е"), row(h, 0))
 	assert.Empty(tt, h.Broken)
+}
+
+// Symbol Shift with Y, U, F, G, S, D and A types the signs drawn on these keys (their tokens AND, OR, TO, THEN, NOT,
+// STEP and STOP), Caps Lock or not; in Cyrillic Y and U are х and ъ. Another token and a click type nothing.
+func TestKitEdSigns(tt *testing.T) {
+	signs := []any{0xC6, 0xC5, 0xCC, 0xCB, 0xC3, 0xCD, 0xE2}
+	keys := append(slices.Clone(signs), 0xAC, 0xE3, 0x82, keyCapsLock)
+	keys = append(append(keys, signs...), keyCapsLock, keyExtend, "r")
+	keys = append(append(keys, signs...), "f")
+	for _, file := range []string{"", "ё\r"} {
+		h := edited(tt, testkit.Spectrum128, []byte(file), keys...)
+		want := `[]{}|\~[]{}|\~хъ{}|\~а` + file
+		if file == "" {
+			want = cp866(want)
+		}
+		assert.Equal(tt, want, string(text(tt, h)))
+		assert.True(tt, strings.HasPrefix(row(h, 0), `[]{}|\~[]{}|\~`), row(h, 0))
+		assert.Empty(tt, h.Broken)
+	}
 }
 
 // Cyrillic has ";" and ":" at Symbol Shift+4 and 6 ("$", "&": a PC's Russian Shift+4 and 6), Caps Lock or not; Latin

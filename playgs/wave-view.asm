@@ -37,8 +37,9 @@ waveRateUp
         inc b
         jr nz,waveRateUp
 
-; One frame adds 56/5 of a tenth's samples to the mark's phase: 11 times the samples plus one fifth.
+; One frame adds PositionSteps/5 of a tenth's samples to the mark's phase: 8 times the samples.
 ; Every total samples in the phase move the mark one pixel.
+        assert PositionSteps == 8*5
 waveFrameRate
         push hl
         dec hl
@@ -46,31 +47,11 @@ waveFrameRate
         inc l
         ld (waveBinCounter),hl  ;first E samples (0 is 256), then D-1 groups of 256
         pop hl
-        ex de,hl
-        ld hl,0
-        ld b,11
         xor a
-waveScale
-        add hl,de
-        adc a,0
-        djnz waveScale
-        push af
-        push hl
-        ex de,hl
-        ld de,5
-        ld bc,-1
-waveFifths
-        inc bc
-        or a
-        sbc hl,de
-        jr nc,waveFifths
-        add hl,de
-        ld a,l
-        ld (waveStepFraction),a
-        pop hl
-        pop af
-        add hl,bc
-        adc a,0
+        dup 3
+        add hl,hl
+        adc a,a
+        edup
         ld (waveStep),hl
         ld (waveStep+2),a
         ret
@@ -79,8 +60,6 @@ waveStart
         ld hl,0
         ld (wavePhase),hl
         ld (wavePhase+2),hl     ;the phase's high byte and the mark
-        xor a
-        ld (waveStepCarry),a
         ld hl,(total)
         ld a,(total+2)
         or h
@@ -97,23 +76,11 @@ waveStart
 waveFrame
         ld a,(waveMark)
         dec a
-        cp 56
+        cp PositionSteps
         ret nc                  ;at the right edge, or no samples
-        ld hl,waveStepCarry
-        ld a,(waveStepFraction)
-        add a,(hl)
-        cp 5
-        jr c,waveStepCarryIn
-        sub 5
-        scf
-        jr waveStepReady
-waveStepCarryIn
-        or a
-waveStepReady
-        ld (hl),a
         ld hl,(wavePhase)
         ld de,(waveStep)
-        adc hl,de
+        add hl,de
         ld a,(waveStep+2)
         ld c,a
         ld a,(wavePhase+2)
@@ -132,7 +99,7 @@ waveAdvance
         ld a,(waveMark)
         inc a
         ld (waveMark),a
-        cp 57
+        cp PositionSteps+1
         jr c,waveAdvance
         jr wavePaint
 waveAdvanced
@@ -148,7 +115,7 @@ wavePaint
         ld hl,waveOverflow
         bit 0,(hl)
         ret nz
-        cp 57
+        cp PositionSteps+1
         jp z,waveDrawNext       ;the last, possibly partial tenth
         ld hl,waveFrames
         dec (hl)
@@ -297,8 +264,6 @@ waveBinCounter  dw 0
 waveStep        ds 3
 wavePhase       ds 3
 waveMark        db 0
-waveStepFraction db 0
-waveStepCarry   db 0
 waveOverflow    db 0
 waveEnd         dw 0
 waveEndHalf     db 0

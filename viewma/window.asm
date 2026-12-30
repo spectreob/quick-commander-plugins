@@ -35,6 +35,7 @@ mg1Show
         call slideshow.Start
         call slideshow.Once
         call nz,swapIcons
+        picture_speed plugin.TurboExact
 mg1On
         ld a,high Mg1Table
         ld i,a
@@ -68,7 +69,7 @@ mg1Border
         pop af
         cp "l"
         jp nz,leaveKey
-        call slideshow.Toggle
+        call toggleShow
         call swapIcons
         jr mg1On
 mg1NoKey

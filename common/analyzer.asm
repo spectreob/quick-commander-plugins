@@ -1,8 +1,8 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
 ; The AY analyzer and the position bar of a music plugin's view: Frame
-; plays the frame's quarks and draws the analyzer's 31 bars on lines 19 and 20 and the position's mark on line 21
-; (cells 24..31: the right panel's bottom). The player gives Play, setup (bit 7 set at each loop point),
+; plays the frame's quarks and draws the analyzer's 23 bars on lines 19 and 20 and the position's mark on line 21
+; (the info panel's bottom). The player gives Play, setup (bit 7 set at each loop point),
 ; CurrentPosition, noteTable and isTurboSound; the view sets PositionListAt and positionCountAt (its format part's
 ; ShowFormat) and quarksPerFrame.
 
@@ -111,8 +111,8 @@ nextQuark
         include "../common/position-border.asm"
 
 ; calcAnalyzer puts the notes of channels A, B, C (tones and volumes at analyzerTones, analyzerVolumes, read from the AY
-; by readAyRegisters: two AYs for TurboSound) on the bars: bar g (0..31) for the notes 3g..3g+2 of the note table, a
-; tone's high byte taken as the AY takes it, 4 bits (analyzeChannel).
+; by readAyRegisters: two AYs for TurboSound) on the bars: bar g (0..22) for the notes 4g..4g+3 of the note table, the
+; top one for E-8..B-8 too, a tone's high byte taken as the AY takes it, 4 bits (analyzeChannel).
 analyzerTones equ Bars+#90
 analyzerVolumes equ analyzerTones+AyVolumeA
 calcAnalyzer
@@ -144,18 +144,23 @@ analyzeChannel
         ld a,b
         and #F                  ;the tone's high byte as the AY takes it: PTSPlay writes PT2's with more bits, which a
         ld b,a                  ;YM2149 reads back
-        xor a                   ;A = pos: the bars whose last note is lower than BC's (31 at most): halves of 16, 8,
-        ld d,16                 ;4, 2, 1 bars (D)
-searchHalf                      ;T[g], the last of bar g's 3 notes, at noteTable+6g+4: T[pos+D-1] at
-        ld e,a                  ;noteTable-2+6(pos+D), in one page (pos+D 1..31)
+        ld hl,(NoteTable-2+8*7) ;A = pos: the bars whose last note is lower than BC's (22 at most): 7 of them or none,
+        scf                     ;then halves of 8, 4, 2, 1 bars (D)
+        sbc hl,bc
+        sbc a,a                 ;0: T[6] > BC, a lower note
+        cpl
+        and 7
+        assert BarsShown == 7+15+1
+        ld d,8
+searchHalf                      ;T[g], the last of bar g's 4 notes, at noteTable+8g+6: T[pos+D-1] at
+        ld e,a                  ;noteTable-2+8(pos+D), in one page (pos+D 1..22)
         add a,d
-        ld l,a
         add a,a
-        add a,l
+        add a,a
         add a,a
         add a,low (NoteTable-2)
         ld l,a
-        ld h,high (NoteTable-2+6)
+        ld h,high (NoteTable-2+8)
         ld a,(hl)
         inc l
         ld h,(hl)
@@ -168,11 +173,7 @@ searchHalf                      ;T[g], the last of bar g's 3 notes, at noteTable
 searchedHalf
         srl d
         jr nz,searchHalf
-        assert high (NoteTable-2+6) == high (NoteTable-2+6*31+1)
-        cp BarsShown            ;the top bar's notes (A-8..B-8) on the one below it: it isn't drawn
-        jr c,barFound
-        dec a
-barFound
+        assert high (NoteTable-2+8) == high (NoteTable-2+8*22+1)
         pop bc                  ;B = volume - 1
         add a,a
         add a,a

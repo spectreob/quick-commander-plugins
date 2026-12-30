@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; The tape's stub through QC's page switch (module tapestub, tr.asm's): the program's loads served from the tape
+; The tape's stub through QC's page switch (module tapestub): the program's loads served from the tape
 ; laid in the plugin's pages, the real ROM all the time; the pages switched within a call by QC's own switch
 ; (plugin.PageIn, plugin.BankIn), its bytes T, the printer buffer's as QC left it, lent back to it for a call's time.
 ; Three modes: 1, a 48K program under BASIC 48; 2, a 128K program under BASIC 48 (ROM 0 not BASIC 128); 3, a 128K
@@ -53,6 +53,7 @@ TailStack       equ TailAt+TailSize
 CHANS           equ #5C4F
 PrinterChannel  equ 3*5         ;stream 3's output address in a standard BASIC 48 channel table
 CrAt            equ #1FF9       ;a #0D of the ROM (PRINT-CR's LD A,#0D)
+RomReturn       equ #0052       ;the interrupt routine's RET
 
 ERR_NR          equ #5C3A
 FLAGS           equ #5C3B
@@ -62,6 +63,7 @@ PROG            equ #5C53
 editLine        equ #5C59
 CH_ADD          equ #5C5D
 T_ADDR          equ #5C74
+MAIN_3          equ #12CF       ;the main loop past the editor: the edit line run
 MAIN_4          equ #1303
 STMT_RET        equ #1B76
 CHAN_OPEN       equ #1601
@@ -160,7 +162,7 @@ BaseGateImage   equ $
         assert $ == GateIn
         di
 BaseGatePort    equ $+1
-        ld bc,#0ABE             ;(#0ABD on the newer firmware: tr.asm's baseGateCheck)
+        ld bc,#0ABE             ;(#0ABD on the newer firmware: runtape.asm's baseGateCheck)
         in l,(c)                 ;preserves carry and the entry tag A
         ds GateCode-$            ;R's return maps page 1 at the original entry
         ld bc,Port
@@ -1378,7 +1380,9 @@ startPage
 startWay
 StartWay equ $+1
         jr start48              ;(tr's: start128 at 3)
+        assert start128-StartWay-1 < 128
 start48
+start48Port equ $+1
         ld a,Home
         out (c),a
         ld hl,InitFrom
@@ -1388,8 +1392,10 @@ start48
         ex de,hl
         ld (hl),#C3             ;the editor's call: on here
         inc hl
-        ld (hl),low start48Basic
+start48Low equ $+1
+        ld (hl),low start48Basic ;(tr's: startRom48)
         inc hl
+start48High equ $+1
         ld (hl),high start48Basic
         ld a,#3F                ;as the ROM's start (#11D2)
         ld i,a
@@ -1418,6 +1424,7 @@ start48Basic
         ld de,Prout2At
         ld c,Prout2Size
         ldir
+        call clear48Startup
         ld hl,CrAt
         ld (CH_ADD),hl
         ld a,13
@@ -1451,10 +1458,40 @@ ramtTail
         ld hl,#FFFF
         jp ROM0Ramt+3
 RamtTailSize    equ $-ramtTail
+; startRom48: the ROM serves the tape: LOAD "": RUN in the edit line (RUN for a program saved with no line), run by the
+; ROM's main loop. ProfROM's printer channel waits for a printer: LPRINT and a loader's names sent there go nowhere.
+startRom48
+        call clear48Startup
+        ld hl,(CHANS)
+        ld bc,PrinterChannel
+        add hl,bc
+        ld (hl),low RomReturn
+        inc hl
+        ld (hl),high RomReturn
+        ld hl,(editLine)
+        push hl
+        ld bc,RomLineSize
+        call MAKE_ROOM
+        pop de
+        ld hl,romLine
+        ld bc,RomLineSize
+        ldir
+        jp MAIN_3
+romLine
+        db #EF,#22,#22,":",#F7
+RomLineSize     equ $-romLine
 startPiece
         ld hl,StartPiece
         ld de,PinAt
         ld bc,PieceSize
+        ldir
+        ret
+; BASIC 48 has finished using the startup tables and the initialization copy.
+clear48Startup
+        ld hl,StartPages
+        ld de,StartPages+1
+        ld bc,startClear-StartPages-1
+        ld (hl),0
         ldir
         ret
 ; MenuCheck: the hook's way till MenuSkip (3: this code untouched till then, BASIC 128 starting): A, HL the routine

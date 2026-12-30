@@ -1,9 +1,9 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
 ; QC's help: the keys of a panel and what each does, a page at a time. QC runs it by its name on h and F1. The page
-; of QC's mode and active panel first (ValPanels), Space the next (the file menu, the main menu, the SD card, the
-; tape's two, with a PC keyboard its keys: ValControls); the cursor keys, 6 7 8 9, q a o p, Home and End move the
-; cursor over the items, what its item does under them, its words wrapped; the items QC can't do now grey
+; of QC's active panel first (ValPanels; the list of drives has its own), Space the next (the file menu, the SD card,
+; the tape, the list of drives, with a PC keyboard its keys: ValControls); the cursor keys, 6 7 8 9, q a o p, Home and
+; End move the cursor over the items, what its item does under them, its words wrapped; the items QC can't do now grey
 ; (PanelsCan), why on line 22 (no esxDOS; else not on the Z-Controller's card). Another key or a click closes the
 ; help. It covers the whole screen, its look the panels': bands on lines 0 and 23, the title on a plate.
         device ZXSPECTRUM128
@@ -11,6 +11,8 @@
         module hl
 
 StackRoom       equ 64
+profHook        equ #0568
+profHookCall    equ #94
 Screen          equ #4000
 Attributes      equ #5800
 top             equ 1           ;the items' first line
@@ -37,12 +39,13 @@ CursorBit       equ #08         ;the cursor: blue paper
         assert left%8 == 0 && right == left+itemCells*8 && fieldChars*5 == itemCells*8 && keyChars*5 == keyCells*9
 
         org plugin.At
-        pluginHeader Size,plugin.KindUnset,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindUnset,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld hl,panels
         ld a,plugin.ValPanels
-        call plugin.Get         ;(an older QC's none: its zeros, the file menu's page)
+        call plugin.Get
+        call profAbilities
         ld a,plugin.ValPages
         call plugin.Get
         jr c,bankedHelp
@@ -65,6 +68,13 @@ bankedHelp
         ld de,pages
         jr helpPages
 smallHelp
+        ld hl,panels+plugin.PanelsCan
+        res 6,(hl)
+        ld a,(panels+plugin.PanelsOtherLetter)
+        or a
+        jr z,smallHelpPages
+        set 6,(hl)
+smallHelpPages
         ld de,pages48
 helpPages
         ld (pageTable),de
@@ -77,19 +87,18 @@ helpPages
         and plugin.ControlPcKeyboard
         ld (pcKeyboard),a
         call frame
-        ld a,(panels+plugin.PanelsMedium)
-        ld b,0
-        or a
-        jr z,pageByMode         ;a drive's: the file menu's or the main menu's
-        ld b,tapePage
-        cp plugin.PanelTape
-        jr z,pageByMode         ;the tape's two the same
-        ld a,cardPage           ;a folder's, an image's: the SD card's
-        jr pageSet
-pageByMode
         ld a,(panels+plugin.PanelsMode)
-        add a,b
-        assert plugin.PanelModeBoot == 1
+        cp plugin.PanelModeDrives
+        ld a,drivesPage
+        jr z,pageSet
+        ld a,(panels+plugin.PanelsMedium)
+        or a
+        jr z,pageSet            ;a drive's: the file menu's
+        assert drivePage == 0
+        cp plugin.PanelTape
+        ld a,tapePage
+        jr z,pageSet
+        ld a,cardPage           ;a folder's, an image's: the SD card's
 pageSet
         ld (page),a
         call pageDraw
@@ -98,11 +107,14 @@ pageSet
 cursorShown
         call cursorFlip
         call describe
+waitIn
+        call WaitPageIn
 waitKey
         halt
         ld a,plugin.FnKey
         call plugin.Call
         jr z,waitKey
+        call WaitPageOut
         push af
         call Beep
         pop af
@@ -141,7 +153,7 @@ toRight                         ;the right column's line, the last item past the
         ld b,a
         ld a,(cursor)
         cp b
-        jr nc,waitKey
+        jr nc,waitIn
         add a,b
         ld b,a
         ld a,(count)
@@ -160,7 +172,7 @@ end
 moveTo
         ld hl,count
         cp (hl)
-        jr nc,waitKey
+        jr nc,waitIn
         push af
         call cursorFlip
         pop af
@@ -221,11 +233,11 @@ frame
 frameTop                        ;line 0, pixel line C
         ld b,c
         ld a,0
-        call rowAt
+        call RowAt
         ld a,c
         push hl
         ld hl,topBand
-        call byteOf
+        call ByteOf
         pop hl
         ld e,l
         ld b,32
@@ -244,7 +256,7 @@ frameTopCell
         ld a,c
         push hl
         ld hl,plateLeft
-        call byteOf
+        call ByteOf
         pop hl
         ld (hl),a
         ld b,plateLast-plateCell-1
@@ -256,7 +268,7 @@ framePlate
         ld a,c
         push hl
         ld hl,plateRight
-        call byteOf
+        call ByteOf
         pop hl
         ld (hl),a
         inc l
@@ -270,18 +282,18 @@ framePlate
         ld hl,Attributes
         ld b,32
         ld c,BandColour
-        call fill
+        call Fill
         ld hl,Attributes+plateCell
         ld b,plateLast-plateCell+1
         ld c,PlateColour
-        call fill
+        call Fill
         ld c,0
 frameBottom                     ;the inside's sides
         ld b,c
         ld a,top                ;the inside's lines: their cells 0 and 31
 frameSides
         push af
-        call rowAt
+        call RowAt
         ld (hl),0
         ld a,l
         or 31
@@ -306,16 +318,16 @@ bottomBandDrawn
 bottomBandRow
         ld b,c
         ld a,bandLine
-        call rowAt
+        call RowAt
         ld a,c
         push hl
         ld hl,bottomBand
-        call byteOf
+        call ByteOf
         pop hl
         ld b,32
         push bc
         ld c,a
-        call fill
+        call Fill
         pop bc
         inc c
         ld a,c
@@ -324,7 +336,7 @@ bottomBandRow
         ld hl,Attributes+bandLine*32
         ld b,32
         ld c,BandColour
-        jp fill
+        jp Fill
 
 ; pageDraw: the page (page): its title on the plate, its items in two columns (rows lines), grey those QC can't do
 ; now, a band under them; count, rows, items (its items' places).
@@ -342,7 +354,7 @@ pageTable equ $+1
         ld l,a                  ;the page: its title
         ld de,plateCell*8+7
         ld b,titleLength
-        call print
+        call Print
         ld a,(hl)
         ld (count),a
         inc a
@@ -385,27 +397,46 @@ pageBand                        ;under the items: a band over cells 1..30
 pageBandRow
         ld b,c
         ld a,d
-        call rowAt
+        call RowAt
         inc l
         ld a,c
         push hl
         ld hl,bottomBand
-        call byteOf
+        call ByteOf
         pop hl
         ld b,30
         push bc
         ld c,a
-        call fill
+        call Fill
         pop bc
         inc c
         ld a,c
         cp 8
         jr c,pageBandRow
         ld e,8
-        call attrAt
+        call AttrAt
         ld b,30
         ld c,BandColour
-        jp fill
+        jp Fill
+
+; profAbilities: the tape and the images a Scorpion's or a GMX's ProfROM mounts itself, with no esxDOS: T is there, and
+; in a folder QC and the kit's plugins mount and run them. ProfROM's BASIC 48 has RST 8, DB #94 in LD-BYTES.
+profAbilities
+        ld a,(profHook)
+        cp profHookCall
+        ret nz
+        ld hl,panels+plugin.PanelsCan
+        bit 4,(hl)
+        assert plugin.PanelCanTapePanel == 1<<4
+        ret nz                  ;esxDOS's
+        set 4,(hl)
+        bit 1,(hl)
+        assert plugin.PanelCanTape == 1<<1
+        ret z
+        ld a,(hl)
+        or plugin.PanelCanMount|plugin.PanelCanRun
+        ld (hl),a
+        ret
 
 ; greyNote: line 22: grey, why some items are grey (greyShown): no esxDOS (no tape's panel), else not on the
 ; Z-Controller's card (esxDOS's abilities not there); at its end, white, Space's next page. Padded to descChars.
@@ -423,6 +454,9 @@ greyBlank
         ld a,(greyShown)
         or a
         jr z,greyTold
+        ld hl,greyNoTarget
+        bit 6,a
+        jr nz,greyCopy
         ld hl,greyNoEsx
         ld a,(panels+plugin.PanelsCan)
         and plugin.PanelCanTapePanel
@@ -436,12 +470,12 @@ greyTold
         ld de,noteLine*256+descX
         ld hl,lineBuffer
         ld b,descChars
-        call print
-        call attrAt
+        call Print
+        call AttrAt
         ld bc,(hintCell-1)*256+GreyColour
-        call fill
+        call Fill
         ld bc,(31-hintCell)*256+TextColour
-        jp fill
+        jp Fill
 
 ; field: item A of the page (none past count: blank) at line D, x E: its key and its name padded to fieldChars, its
 ; cells' colours (grey: the abilities it needs not there now).
@@ -476,16 +510,16 @@ fieldShown
         push bc
         ld hl,fieldBuffer
         ld b,fieldChars
-        call print
-        call attrAt
+        call Print
+        call AttrAt
         pop bc
         push bc
         ld b,keyCells
-        call fill
+        call Fill
         pop bc
         ld c,b
         ld b,itemCells-keyCells
-        jp fill
+        jp Fill
 
 ; describe: the cursor's item's text under the band, its words wrapped at descChars (a word longer cut), its lines
 ; padded, those past it blank, white.
@@ -532,12 +566,12 @@ describePrint
         ld e,descX
         ld hl,lineBuffer
         ld b,descChars
-        call print
+        call Print
 describeColour
-        call attrAt
+        call AttrAt
         ld b,30
         ld c,TextColour
-        call fill
+        call Fill
         pop hl
         ld a,(describeAt)
         inc a
@@ -552,12 +586,12 @@ clearDescription
 descriptionRow
         ld b,c
         ld a,d
-        call rowAt
+        call RowAt
         inc l
         ld b,30
         push bc
         ld c,0
-        call fill
+        call Fill
         pop bc
         inc c
         ld a,c
@@ -615,7 +649,7 @@ cursorFlip
 cursorPlace
         add a,top
         ld d,a
-        call attrAt
+        call AttrAt
         ld b,itemCells
 cursorCell
         ld a,(hl)
@@ -657,67 +691,17 @@ skipText
         or a
         jr nz,skipText
         ret
-; attrAt: HL = the attribute of line D's cell at x E. Spoils A.
-attrAt
-        ld a,d
-        rrca
-        rrca
-        rrca
-        ld l,a
-        and 3
-        or high Attributes
-        ld h,a
-        ld a,l
-        and #E0
-        ld l,a
-        ld a,e
-        rrca
-        rrca
-        rrca
-        and #1F
-        or l
-        ld l,a
-        ret
-; rowAt: HL = line A's pixel line B's first byte.
-rowAt
-        push af
-        and #18
-        or high Screen
-        or b
-        ld h,a
-        pop af
-        and 7
-        rrca
-        rrca
-        rrca
-        ld l,a
-        ret
-; byteOf: A = the byte A of the table at HL. Spoils HL.
-byteOf
-        add a,l
-        ld l,a
-        adc a,h
-        sub l
-        ld h,a
-        ld a,(hl)
-        ret
-; fill: B bytes C from HL. Out: HL past them.
-fill
-        ld (hl),c
-        inc hl
-        djnz fill
-        ret
-; print: B characters from HL at line D, x E (FnPrint). Out: HL past them. Spoils AF, BC.
-print
-        ld a,plugin.FnPrint
-        jp plugin.Call
-
+        include "../common/cells.asm"
         include "../common/click.asm"
+        include "../common/wait-page.asm"
 
 topBand         db 0,0,#FF,#AA,#55,0,0,0        ;the panels' top band
 bottomBand      db 0,0,0,#AA,#55,#FF,0,0        ;their bottom band
 plateLeft       db #E0,#D0,#A0,#40,#A0,#40,#D0,#E0 ;the plate's rounded ends
 plateRight      db #07,#0B,#05,#02,#05,#02,#0B,#07
+helpTarget      equ plugin.PanelOtherCanWrite ;on the 48K pages, Copy's target is chosen
+        assert helpTarget == 1<<6
+greyNoTarget    db "Grey: no target"
 greyNoEsx       db "Grey: no esxDOS"
 greyNotZc       db "Grey: not on ZC"
 noteLength      equ 15
@@ -726,11 +710,13 @@ hintLength      equ $-spaceHint
 hintCell        equ (descX+(descChars-hintLength)*5)/8 ;its first cell, white
         assert (descX+(descChars-hintLength)*5)%8 == 0
 
-pages           dw fileHelp,bootHelp,cardHelp,tapeFileHelp,tapeBootHelp,pcHelp
-pages48         dw fileHelp48,bootHelp48,cardHelp48,tapeFileHelp48,tapeBootHelp48,pcHelp
-cardPage        equ 2
-tapePage        equ 3           ;the tape's file menu's, then its main menu's
-pcPage          equ 5
+pages           dw fileHelp,cardHelp,tapeFileHelp,drivesHelp,pcHelp
+pages48         dw fileHelp48,cardHelp48,tapeFileHelp48,drivesHelp,pcHelp
+drivePage       equ 0
+cardPage        equ 1
+tapePage        equ 2
+drivesPage      equ 3
+pcPage          equ 4
 
         include "items.asm"
 

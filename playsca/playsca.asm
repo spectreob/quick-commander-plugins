@@ -31,7 +31,7 @@ PayloadType     equ 11
 PayloadOffset   equ 12
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,plugin.FlagCovers,0,0
+        pluginHeader Size,plugin.KindPlay,plugin.FlagCovers,0,0,0
 Start
         assert Start == plugin.Entry
         ld a,(ix+plugin.BlockLength+2)
@@ -158,9 +158,6 @@ screenReady
         ld (stackBase),sp       ;(b: from the start, whatever the calls past it)
         ld a,plugin.ValMusic
         call plugin.Get
-        jr nc,musicTaken
-        ld l,0                  ;(an earlier QC's: looping, not fast)
-musicTaken
         ld a,l
         ld (music),a
         ld a,(kind)
@@ -307,6 +304,8 @@ pollKey
         cp plugin.KeyMouse|plugin.MouseRight
         jr nz,keyModes
 pause
+        ld a,1
+        ld (checkSourceAfterPause),a
         ld hl,(Frames)
         push hl
 pauseFrame
@@ -403,6 +402,11 @@ mapFile
         jr mapPage
 readWindow
         push hl
+        ld a,(checkSourceAfterPause)
+        or a
+        call nz,refreshSource
+        pop hl
+        push hl
         ld bc,WindowSize
         ld d,0
         ld a,plugin.FnRead
@@ -410,10 +414,65 @@ readWindow
         pop hl
         ret c
         ld (cachedWindow),hl
-        ret
+        ld a,(checkSourceAfterPause)
+        or a
+        ret z
+        xor a
+        ld (checkSourceAfterPause),a
+        ld a,(single)
+        or a
+        ret nz
+        ld a,(target)
+        or a
+        ret nz
+        ld a,plugin.FnScreenSecond       ;the pending frame targets the main screen
+        jp plugin.Call
 mapPage
         ld a,plugin.FnPage
         jp plugin.Call
+
+; Let QC recheck the card before streaming after a pause. A refused read must
+; show its message on the main screen. Keep the image under the temporary notice.
+refreshSource
+        ld a,plugin.FnScreenMain
+        call plugin.Call
+        ld a,1
+        call copyPromptLine
+        ld hl,checkingSource
+        ld bc,checkingSourceEnd-checkingSource
+        ld e,plugin.PromptLine
+        ld a,plugin.FnPrompt
+        call plugin.Call
+        xor a
+copyPromptLine
+        ld hl,Stage
+        ld de,Screen+#10E0
+        ld b,8
+promptPixelRow
+        push bc
+        push de
+        call promptRow
+        pop de
+        inc d
+        pop bc
+        djnz promptPixelRow
+        ld de,Screen+#1AE0
+promptRow
+        ld bc,32
+        or a
+        jr z,restorePromptRow
+        ex de,hl
+        ldir
+        ex de,hl
+        ret
+restorePromptRow
+        ldir
+        ret
+checkingSource
+        db "Loading..."
+checkingSourceEnd
+checkSourceAfterPause
+        db 0
 
 ; Read the next delay through a private copy of its block. Delay zero still displays for at least one frame.
 getDelay
@@ -621,6 +680,6 @@ DelayBuffer     equ (Image+#FF)&~#FF
 Stage           equ DelayBuffer+#100
 Pattern         equ Stage+StageSize
 Size            equ Pattern+PatternSize+StackRoom-plugin.At
-        assert Size <= plugin.SizeMost && low Pattern == 0
+        assert Size <= plugin.SizeMost && low Pattern == 0 && StageSize >= 9*32
         savebin "PLAYSCA",plugin.At,Image-plugin.At
         endmodule

@@ -1,23 +1,11 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; PlayGS, a QC plugin playing music on a General Sound or a NeoGS through the card's own player (its firmware's
-; commands, FULGSCOM.TXT; the exchange as Angry Birds' gsboot.asm has it): Amiga's 4-channel modules (.mod: M.K., M!K!,
-; FLT4, 4CHN at 1080) and WAV sounds (PCM, 8 or 16 bits, mono or stereo: the high bytes, a stereo frame's two's mean, as
-; the card's sample, its note by the rate). Its links MOD!! and WAV!! put it first (the PiCard's and the AY's later,
-; below it).
-; The card asked its pages (#23; no answer: QC's file, plugin.ReasonNotMine, the window as given) and its memory
-; (#20); a warm restart (#F3: no module, no sample); the file loaded (a module #30, a sample #38; #D1, its bytes, #D2:
-; the window, then plugin.FnRead's 16K at a time; a file over the memory refused at once) and played (#31; a sample's note #40, then #39). Line 22 shows the format and the module's name (its
-; first 20 bytes; none, and for a WAV: the file's), line 23 the card and the load's state ("Loading NN%", the share of
-; the bytes the card took, each 16K; past the last "Preparing"). Line 21 on the right shows a MOD's position while the
-; card answers position queries, with note bars on lines 19 and 20 where their packets are available. A WAV gets a
-; time mark and its last 3.1 seconds' envelope if the peaks fit; at the mark's end the next file with the looping off
-; (QC's l), else the sound again from its start. Keys: p (or the mouse's right button) the pause
-; (a module #32, #33; a sound stopped, #3A, then from its start), b from the beginning (#32 or #3A, then played anew),
-; Enter or 0 the next file, f, l, c, 5, 8 and Space nothing (the players' one set, keys.asm), any other key back to
-; QC: the music stopped; Enter, 0 and the other keys in a long load (each 16K, each frame as the card readies the file)
-; stop it (#F3), the set's others wait for the music.
-; A card that stops taking bytes or commands (hung, taken out): "doesn't answer", #F3 tried; no wait without an end.
+; PlayGS, a QC player using the firmware of General Sound or NeoGS.
+; It plays MOD with four channels and PCM WAV. Modules go through the data port unchanged.
+; WAV frames are converted to unsigned 8-bit mono; the sample's note follows the rate.
+; The format and title are on line 22, progress and playback state on line 23. Keys: p or right click
+; pauses, b restarts, Enter or 0 advances, and other keys outside the shared player controls return to QC.
+; Each wait has a timeout. The card is reset if it stops taking the stream.
 ;
 ; Build: just build in the plugins' folder, or sjasmplus playgs/playgs.asm (writes the file PLAYGS).
         device ZXSPECTRUM128
@@ -31,7 +19,7 @@ Data            equ #B3         ;data each way
         module gs
 File            equ #C000       ;the window: the file's 16K
 SongLengthAt    equ 950         ;the MOD header's order count
-MarkAt          equ 1080        ;the 4 channels' mark
+MarkAt          equ 1080        ;MOD signature
 NameLength      equ 20
 Polls           equ #8000       ;a wait's reads of the state (about 0.5 s at 3.5 MHz)
 LongFrames      equ 1000        ;a long wait's frames, 20 s (Angry Birds' GsWait after a key): #30, #D2, the first
@@ -51,156 +39,18 @@ CharWidth       equ 5           ;QC's font's (plugin.FnPrint)
 StateAt         equ 25*8        ;line 23's x of the state's word
 StateWidth      equ 11          ;its characters ("Loading NN%")
         assert cardLength*CharWidth <= StateAt && StateAt+StateWidth*CharWidth <= Columns*8
+SoundFrames     equ 60          ;the firmware starts in 0.17 s
 quietReadTStates equ 11+7+7+6+4+4+12 ;a quiet read's loop: in a,(n), and, jr nz, dec hl, ld a,h, or l, jr nz
 quietReads      equ (70908+quietReadTStates-1)/quietReadTStates ;a frame at least (the 128K's, the longest with a
                                 ;floating bus: mouse.Find's)
 StackRoom       equ 72          ;our calls, the WAV recorder's registers and the ROM's interrupt
 
         org plugin.At
-        pluginHeader Size,plugin.KindPlay,0,0,0
+        pluginHeader Size,plugin.KindPlay,0,0,0,0
 Start
         assert Start == plugin.Entry
-        ld hl,File
-        ld de,riffText
-        call same4
-        jp z,wave
-        ld a,(ix+plugin.BlockLength+2) ;a module: the mark in the file
-        or a
-        jr nz,markCheck
-        ld a,(ix+plugin.BlockLength+1)
-        cp high (MarkAt+4)
-        jr c,notMine
-        jr nz,markCheck
-        ld a,(ix+plugin.BlockLength)
-        cp low (MarkAt+4)
-        jr c,notMine
-markCheck
-        ld de,marks
-markNext
-        ld hl,File+MarkAt
-        call same4
-        jr z,module
-        ld a,e
-        cp low marksEnd
-        jr nz,markNext
-notMine
-        ld a,plugin.ReasonNotMine
-        jp plugin.Exit
-module                          ;the file whole, a byte each
-        ld a,(File+SongLengthAt)
-        dec a
-        cp 128
-        jr nc,moduleSize        ;an unusual order count: still play the file, with no position bar
-        inc a
-        ld (positionLength),a
-moduleSize
-        ld l,(ix+plugin.BlockLength)
-        ld h,(ix+plugin.BlockLength+1)
-        ld (rest),hl
-        ld a,(ix+plugin.BlockLength+2)
-        ld (rest+2),a
-; the card: first its state quiet for a whole frame, as QC finds the mouse (mouse.Find): the command bit 0 in each of
-; quietReads reads, a stale answer dropped first (the data bit not looked at: an emulator's card may hold it till a
-; command, as Unreal Speccy's BASS). No GS reads #FF (the command bit) or, on a floating bus, #FF in the border: no
-; command is written to its ports then (a DivMMC decoding its ports in part may take #BB and #B3 for its own). Then
-; its pages (#23: 1..127) answered (twice asked: a card the emulator turns on at the first #BB clears the command bit
-; in its start before its loop runs: Angry Birds' GsAlive), then its memory (#20) 64K at least and no more than its
-; pages hold (each 32K, one more for the firmware's)
-card
-        in a,(ports.Data)       ;(a stale answer dropped)
-        ld hl,quietReads
-quiet
-        in a,(ports.Command)
-        and 1
-        jr nz,notMine
-        dec hl
-        ld a,h
-        or l
-        jr nz,quiet
-        ld e,2
-probe
-        in a,(ports.Data)       ;(a stale answer dropped)
-        ld a,#23
-        out (ports.Command),a
-        ld bc,Polls
-probeWait
-        in a,(ports.Command)
-        and #81
-        cp #80                  ;the data bit, no command: the answer
-        jr z,probeAnswered
-        dec bc
-        ld a,b
-        or c
-        jr nz,probeWait
-        dec e
-        jr nz,probe
-        jr notMine
-probeAnswered
-        in a,(ports.Data)       ;its pages: 1..127
-        dec a
-        cp 127
-        jr nc,notMine
-        add a,4
-        rra                     ;(pages+3)/2: past the most 64K its pages hold (NC from the add)
-        ld (memoryOver),a
-        ld a,#20
-        call command
-        jr c,notMine
-        ld hl,memory
-        ld b,3
-memoryByte
-        call answer
-        jr c,notMine
-        ld (hl),a
-        inc hl
-        djnz memoryByte
-        ld a,(memory+2)
-        or a
-        jr z,notMine            ;under 64K: not a GS
-memoryOver equ $+1
-        cp 0
-        jr nc,notMine           ;more than its pages hold: not a GS
-; Check the required space before sending samples: round the data length up to a multiple of the sample stride
-; (2^shift), then compare the resulting sample count with the card's memory.
-        ld a,(shift)
-        ld b,a
-        ld hl,1
-        inc b
-        jr strideNext
-strideMade
-        add hl,hl
-strideNext
-        djnz strideMade
-        ld (stride),hl
-        dec hl
-        ld de,(rest)
-        ld a,(rest+2)
-        add hl,de
-        adc a,0
-        ld c,a
-        ld a,(shift)
-        or a
-        jr z,sendsMade
-        ld b,a
-sendsShift
-        srl c
-        rr h
-        rr l
-        djnz sendsShift
-sendsMade
-        ld (sends),hl
-        ld (total),hl
-        ld a,c
-        ld (sends+2),a
-        ld (total+2),a
-        ex de,hl                ;memory - sends: no borrow, they fit
-        ld hl,(memory)
-        or a
-        sbc hl,de
-        ld a,(memory+2)
-        sbc a,c
-        ld hl,bigText
-        jp c,failed
+        jp detectFormat
+
 fits
         call screenSet
         ld a,(loadCommand)
@@ -433,9 +283,12 @@ sent
         call stateShow
 ; the keys: p or the right button the pause, b from the beginning, Enter or 0 the next file, f, l, c, 5, 8 and Space
 ; nothing (keys.asm), another back to QC (the music stopped)
+frameWait
+        call WaitPageIn
 frame
         ei
         halt
+        call WaitPageOut
         call KeyRead
         jr z,frameIdle
         push af
@@ -449,7 +302,7 @@ frame
         jr z,fromStart
         call KeyOthers
         jr nz,keyOther
-        jr frame
+        jr frameWait
 pause                           ;the state and its word changed only when the card took the command
         ld a,(paused)
         or a
@@ -461,35 +314,33 @@ pauseOff
         call resume
         ld hl,stateNone
 pauseTaken
-        jr c,frame
+        jr c,frameWait
         ld a,(paused)
         xor 1
         ld (paused),a
         call stateShow
-        jr frame
+        jr frameWait
 frameIdle
         ld a,(waveMark)         ;a WAV's end by its time mark, shown a frame (a module's: 0): the next file with the
-        cp 57                   ;looping off (QC's l), else from its start
+        cp PositionSteps+1      ;looping off (QC's l), else from its start
         jr z,waveEnded
         ld a,(ModuleEnded)      ;a module's end: the next file with the looping off, else it plays on
         or a
         jr nz,moduleEnded
         call updateView
-        jr frame
+        jr frameWait
 moduleEnded
         xor a
         ld (ModuleEnded),a
         ld a,plugin.ValMusic
         call plugin.Get
-        jr c,frame              ;(an earlier QC's: the looping)
         bit 6,l
         ld a,13                 ;as Enter
         jr nz,keyOther
-        jr frame
+        jr frameWait
 waveEnded
         ld a,plugin.ValMusic
         call plugin.Get
-        jr c,fromStart          ;(an earlier QC's: the looping)
         bit 6,l
         assert plugin.MusicNoLoop == 1<<6
         ld a,13                 ;as Enter
@@ -506,12 +357,12 @@ leaveKey                        ;A the key: Enter or 0 the next file, another ba
         jr z,nextFile
         cp "0"                  ;(the Cursor joystick's fire)
         ld a,plugin.ReasonEnd
-        jp nz,plugin.Exit
+        jp nz,leave
 nextFile
         call bitOffFrames       ;(past a cancel: its #F3 waited for; else at once)
 nextFileNow
         ld a,plugin.ReasonNext
-        jp plugin.Exit
+        jp leave
 fromStart                       ;the module or the sound stopped and played anew, the pause over
         call stop
         jr c,deaf
@@ -523,7 +374,7 @@ fromStart                       ;the module or the sound stopped and played anew
         jr c,deaf
         ld hl,stateNone
         call stateShow
-        jp frame
+        jp frameWait
 ; turbo asks QC for the turbo (HL 1) or the start's speed (HL 0); its refusal ignored. Spoils AF, BC, DE, HL.
 turbo
         ld a,plugin.ValTurbo
@@ -534,10 +385,17 @@ failedF3                        ;the same, text HL (0: QC's)
         ld a,#F3
         call command
 failed
+        ld a,h                  ;(0: QC's text for a disk's error, or this one after the SD card was turned off)
+        or l
+        ld (leaveText),hl
+        jr nz,failedText
+        ld de,readText
+        ld (leaveText),de
+failedText
         ld a,plugin.ValError
         call plugin.Put
         ld a,plugin.ReasonError
-        jp plugin.Exit
+        jp leave
 
 ; On a key, cancel the transfer or preparation with #F3 and apply the playback keys. Enter or 0 advances
 ; to the next file; another exit key returns to QC. Before advancing, wait for #F3, since PLAYMD can keep
@@ -558,6 +416,52 @@ cancel
         call command
         ld a,d
         jr leaveKey
+
+; leave ends the plugin with reason A. After the SD card was turned off QC looks for its drivers again, so the card's
+; drive goes from the list: an error is shown here first, as that reason has no text of its own. The next file of a
+; chain is played first. With no installer kept in the memory (128K) QC has to be started again.
+leave
+        ld e,a
+        ld a,(cardOff)
+        dec a
+        ld d,a
+        ld a,e
+        jp m,plugin.Exit
+        cp plugin.ReasonNext
+        jp z,plugin.Exit
+        ld hl,(leaveText)
+        ld a,d
+        or a
+        jr nz,leaveRescan
+        ld a,h                  ;128K: its error, or what to do
+        or l
+        jr nz,leaveError
+        ld hl,restartText
+leaveError
+        ld a,plugin.ValError
+        call plugin.Put
+        ld a,plugin.ReasonError
+        jp plugin.Exit
+leaveRescan
+        ld a,h
+        or l
+        jr z,leaveQuiet
+        ld bc,-1
+        push hl
+        xor a
+leaveLength
+        inc bc
+        cp (hl)
+        inc hl
+        jr nz,leaveLength
+        pop hl
+        ld e,plugin.PromptFlash
+        ld a,plugin.FnPrompt
+        call plugin.Call
+leaveQuiet
+        ld a,(cardRescan)
+        or plugin.ReasonRescanDrivers
+        jp plugin.Exit
 
 ; Start a module (#31) or play the sample (note #40, then #39). The firmware can take several frames to prepare
 ; a large module after #D2 (PLAYMD), so the first playback command uses commandLong. Resume uses #33 for a module
@@ -1025,15 +929,11 @@ colourByte
         include "wave-view.asm"
         include "../common/analyzer-bars.asm"
         include "../common/keys.asm"
+        include "../common/wait-page.asm"
 
 ; the notes' lower bounds in an octave, C# .. B (C's: 16 102, 16 574 Hz less a quarter tone)
 noteBounds
         dw 17060, 18074, 19149, 20288, 21494, 22772, 24126, 25561, 27081, 28691, 30397
-marks
-        db "M.K.M!K!FLT44CHN"
-marksEnd
-riffText
-        db "RIFF"
 waveText
         db "WAVE"
 fmtText
@@ -1060,9 +960,15 @@ stateNone
         assert statePreparing-stateLoading == StateWidth && statePause-statePreparing == StateWidth
         assert $-stateNone == StateWidth
 bigText
-        db "Too big for GS's memor","y"+#80
+        db "Too big for GS's memory",0
 deafText
-        db "General Sound doesn't answe","r"+#80
+        db "General Sound doesn't answer",0
+onCardText
+        db "Copy it from NS1 first.",0
+readText
+        db "Cannot read the file.",0
+restartText
+        db "Restart QC to see the change.",0
 formatName
         dw moduleFormat
 loadCommand
@@ -1096,16 +1002,232 @@ portion
         dw 0                    ;the window's sends
 stride
         dw 1
+cardOff         db 0            ;the SD card turned off by this start: 1, or 2 with the installer kept (TagRescan)
+cardRescan      db 0            ;plugin.RescanStorage if the host takes it
+leaveText       dw 0            ;the error's text to show in leave
+LiveEnd
+; These routines run before screenSet uses NameText and before playback uses the analyzer or WAV bins.
+module                          ;the file whole, a byte each
+        ld a,(File+SongLengthAt)
+        dec a
+        cp 128
+        jr nc,moduleSize        ;an unusual order count: still play the file, with no position bar
+        inc a
+        ld (positionLength),a
+moduleSize
+        ld l,(ix+plugin.BlockLength)
+        ld h,(ix+plugin.BlockLength+1)
+        ld (rest),hl
+        ld a,(ix+plugin.BlockLength+2)
+        ld (rest+2),a
+; the card: first its state quiet for a whole frame, as QC finds the mouse (mouse.Find): the command bit 0 in each of
+; quietReads reads, a stale answer dropped first (the data bit not looked at: an emulator's card may hold it till a
+; command, as Unreal Speccy's BASS). No GS reads #FF (the command bit) or, on a floating bus, #FF in the border: no
+; command is written to its ports then (a DivMMC decoding its ports in part may take #BB and #B3 for its own). Then
+; its pages (#23: 1..127) answered (twice asked: a card the emulator turns on at the first #BB clears the command bit
+; in its start before its loop runs: Angry Birds' GsAlive), then its memory (#20) 64K at least and no more than its
+; pages hold (each 32K, one more for the firmware's)
+card
+        ld hl,"N"|"S"<<8        ;a NeoGS with its SD card's program in: the sound firmware is put back
+        ld bc,#00FF             ;older hosts leave C unchanged
+        ld e,"D"
+        ld a,plugin.ValTag
+        call plugin.Get
+        jr c,probeSound
+        dec l
+        jr nz,probeSound
+        ld d,h
+        ld a,c
+        ld hl,onCardText
+        cp plugin.TagPanelExternal
+        jr nz,cardOnOther
+        bit 2,d
+        assert plugin.TagFixedStorage == 1<<2
+        jp z,failed             ;only the NeoGS card itself needs to stay on
+cardOnOther
+        inc a
+        jr z,cardMode
+        ld a,plugin.RescanStorage
+cardMode
+        ld (cardRescan),a
+        ld a,d
+        and plugin.TagRescan
+        inc a
+        ld (cardOff),a
+        call soundBack
+probeSound
+        in a,(ports.Data)       ;(a stale answer dropped)
+        ld hl,quietReads
+quiet
+        in a,(ports.Command)
+        and 1
+        jp nz,notMine
+        dec hl
+        ld a,h
+        or l
+        jr nz,quiet
+        ld e,2
+probe
+        in a,(ports.Data)       ;(a stale answer dropped)
+        ld a,#23
+        out (ports.Command),a
+        ld bc,Polls
+probeWait
+        in a,(ports.Command)
+        and #81
+        cp #80                  ;the data bit, no command: the answer
+        jr z,probeAnswered
+        dec bc
+        ld a,b
+        or c
+        jr nz,probeWait
+        dec e
+        jr nz,probe
+        jp notMine
+probeAnswered
+        in a,(ports.Data)       ;its pages: 1..127
+        dec a
+        cp 127
+        jp nc,notMine
+        add a,4
+        rra                     ;(pages+3)/2: past the most 64K its pages hold (NC from the add)
+        ld (memoryOver),a
+        ld a,#20
+        call command
+        jp c,notMine
+        ld hl,memory
+        ld b,3
+memoryByte
+        call answer
+        jp c,notMine
+        ld (hl),a
+        inc hl
+        djnz memoryByte
+        ld a,(memory+2)
+        or a
+        jp z,notMine            ;under 64K: not a GS
+memoryOver equ $+1
+        cp 0
+        jp nc,notMine           ;more than its pages hold: not a GS
+; Check the required space before sending samples: round the data length up to a multiple of the sample stride
+; (2^shift), then compare the resulting sample count with the card's memory.
+        ld a,(shift)
+        ld b,a
+        ld hl,1
+        inc b
+        jr strideNext
+strideMade
+        add hl,hl
+strideNext
+        djnz strideMade
+        ld (stride),hl
+        dec hl
+        ld de,(rest)
+        ld a,(rest+2)
+        add hl,de
+        adc a,0
+        ld c,a
+        ld a,(shift)
+        or a
+        jr z,sendsMade
+        ld b,a
+sendsShift
+        srl c
+        rr h
+        rr l
+        djnz sendsShift
+sendsMade
+        ld (sends),hl
+        ld (total),hl
+        ld a,c
+        ld (sends+2),a
+        ld (total+2),a
+        ex de,hl                ;memory - sends: no borrow, they fit
+        ld hl,(memory)
+        or a
+        sbc hl,de
+        ld a,(memory+2)
+        sbc a,c
+        ld hl,bigText
+        jp c,failed
+        jp fits
+
+detectFormat
+        ld hl,File
+        ld de,riffText
+        call same4
+        jp z,wave
+        ld a,(ix+plugin.BlockLength+2) ;a module: the mark in the file
+        or a
+        jr nz,markCheck
+        ld l,(ix+plugin.BlockLength)
+        ld h,(ix+plugin.BlockLength+1)
+        ld de,MarkAt+4
+        sbc hl,de
+        jr c,notMine
+markCheck
+        ld de,marks
+markNext
+        ld hl,File+MarkAt
+        call same4
+        jp z,module
+        ld a,e
+        cp low marksEnd
+        jr nz,markNext
+notMine
+        ld hl,deafText          ;(shown if the SD card was turned off for this file)
+        ld (leaveText),hl
+        ld a,plugin.ReasonNotMine
+        jp leave
+
+; soundBack: the SD card's program out (#F3), the firmware waited for till it has counted its memory, SoundFrames at
+; most. The next #23 goes two frames later: an adapter may leave #F3 as it is and not confirm it. Spoils AF, BC.
+soundBack
+        ei
+        in a,(ports.Data)       ;(a stale answer dropped)
+        ld a,#F3
+        out (ports.Command),a
+        halt
+        halt
+        in a,(ports.Command)
+        ld a,#23
+        out (ports.Command),a
+        ld bc,SoundFrames
+soundWait
+        halt
+        in a,(ports.Command)
+        and #81
+        cp #80
+        jr nz,soundNext
+        in a,(ports.Data)
+        dec a
+        cp 127
+        ret c                   ;its pages: it is ready
+        ld a,#23                ;the memory is not counted yet
+        out (ports.Command),a
+soundNext
+        dec bc
+        ld a,b
+        or c
+        jr nz,soundWait
+        ret
+
+marks
+        db "M.K.M!K!FLT44CHN"
+marksEnd
+riffText
+        db "RIFF"
 CodeEnd
-NameText        equ (CodeEnd+#FF)&#FF00 ;ValLongName's buffer before play
+NameText        equ (LiveEnd+#FF)&#FF00 ;ValLongName's buffer before play
 Bars            equ NameText            ;then the analyzer's 128 bytes and the pixels saved under it
 AnalyzerSaved   equ Bars+128
-        assert BarsShown*4 <= AnalyzerSaved-Bars && 2*8*PositionWidth == NameText+256-AnalyzerSaved
+        assert BarsShown*4 <= AnalyzerSaved-Bars && 2*8*PositionWidth <= NameText+256-AnalyzerSaved
 WaveLevels      equ NameText+256
 WaveBytes       equ 5*1024       ;10 240 tenths; with the resident data, fits the kit's first packed chunk
 WaveWindow      equ WaveLevels+WaveBytes
 Size            equ WaveWindow+BarsShown-plugin.At+StackRoom
-        assert Size <= plugin.SizeMost
+        assert CodeEnd <= plugin.At+Size
+        assert Size <= #2300    ;fits the kit's first packed chunk
 
         savebin "PLAYGS",plugin.At,CodeEnd-plugin.At
         endmodule

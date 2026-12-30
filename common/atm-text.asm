@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MIT (see LICENSE)
 ;
-; The ATM Turbo 2+ and Baseconf text screen (80x25), the text viewer's (QViewATM) and the editor's (TedATM): its codes
+; The ATM Turbo 2+ and BaseConf text screen (80x25), the text viewer's (QViewATM) and the editor's (TedATM): its codes
 ; in page 7 at #C000, the even columns' at AtmEven, the odd ones' at AtmOdd, a line 64 bytes on; their attributes in
 ; page 3, each plane the other's (an odd column's a byte on). Both planes' lines lie in QC's memory: AtmExchange swaps
 ; them with the plugin's AtmParked (the includer's, with AtmLines and AtmBackPage, the page put back at #C000).
@@ -72,11 +72,7 @@ atmSwap
         ret
 
 
-AtmVideoMode
-        ld bc,#FF77
-        ld d,0
-        ld a,plugin.FnTrdosOut
-        jp plugin.Call
+        include "atm-video.asm"
 
 ; AtmCell: HL = the address of the code of line D's column E (0..79) in page 7 at #C000 (the attribute's in page 3
 ; for the column before an odd one: widePaintRow). Spoils AF, BC.
@@ -152,7 +148,7 @@ AtmAttribute
         or #80
         ret
 
-; AtmFontCheck: on Baseconf with ERS's cp866 font (the Gluk CMOS's bit 3 of #ED) the codes as they are (AtmCode a RET);
+; AtmFontCheck: on BaseConf with ERS's cp866 font (the Gluk CMOS's bit 3 of #ED) the codes as they are (AtmCode a RET);
 ; with no CMOS the character ROM's order. Needs ClockReadGluk (common/clock.asm). Out: NC. Spoils AF, BC, DE, HL.
 AtmFontCheck
         ld a,plugin.ValMachine

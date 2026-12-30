@@ -40,10 +40,10 @@ endSecond       equ #AA         ;the next (QC's zx0.Check)
         endm
 
         org plugin.At
-        pluginHeader Size,plugin.KindConvert,0,0,0
+        pluginHeader Size,plugin.KindConvert,0,0,0,0
 Start
         assert Start == plugin.Entry
-        call WithType
+        call inputType
         jp c,NotMine
         call WithPages
         ld c,(ix+plugin.BlockLength)
@@ -166,7 +166,60 @@ roomSet
         call OutAt              ;the data's length
         ld b,h
         ld c,l
+        ld a,(rcsSuffix)
+        or a
+        jr z,giveData
+        ld ix,(BlockAt)
+        ld (ix+plugin.BlockExtension+2),"r"
+giveData
         jp Given
+
+; A native .zx0 file carries the original extension in its long name, e.g. Cobra.scr.rcs.zx0.
+; Accept .rcs.zx0 here and pass it as R, like the TR-DOS type z_r. The buffer is free until unpacking starts.
+inputType
+        xor a
+        ld (rcsSuffix),a
+        ld a,(ix+plugin.BlockExtension)
+        and #DF
+        cp "Z"
+        jr nz,typedInput
+        ld a,(ix+plugin.BlockExtension+1)
+        and #DF
+        cp "X"
+        jr nz,typedInput
+        ld a,(ix+plugin.BlockExtension+2)
+        cp "0"
+        jr nz,typedInput
+        push ix
+        ld hl,Buffer
+        ld a,plugin.ValLongName
+        call plugin.Get
+        pop ix
+        ret c
+        ld de,-(rcsNameEnd-rcsName)
+        add hl,de
+        ccf
+        ret c                   ;shorter than the suffix
+        ld de,Buffer
+        add hl,de
+        ld de,rcsName
+        ld b,rcsNameEnd-rcsName
+matchRcs
+        ld a,(de)
+        xor (hl)
+        and #DF
+        scf
+        ret nz
+        inc hl
+        inc de
+        djnz matchRcs
+        ld hl,rcsSuffix
+        inc (hl)
+typedInput
+        jp WithType
+rcsName
+        db ".rcs.zx0"
+rcsNameEnd
 
 ; unpack unpacks a ZX0 stream forward (QC's zx0.Unpack, each copy checked: within the data and the pages) into the
 ; pages (common/unpacker.asm's output). In: HL = the stream, DE = the destination (Window, page 0), IX the room less
@@ -386,6 +439,7 @@ Broken
         ld a,plugin.ReasonError ;the window could not be restored: show QC's read error
         jp plugin.Exit
 
+rcsSuffix       db 0            ;a .rcs.zx0 long name
 inputEnd        dw 0            ;the address after the last buffered byte
 bytesLeft       db 0,0,0        ;file bytes past the buffered portion
 nextBlock       dw 0            ;its successor's 256-byte block number

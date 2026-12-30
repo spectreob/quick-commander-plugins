@@ -32,25 +32,29 @@ borderMouse
 ; WaitKey waits for a key (once the Enter that started us is released), then leaves.
 WaitKey
         call slideInit
+waitIn
+        call slideshow.WaitPageIn
 waitFrame
         ei
         halt
         call slideshow.RawKey
         jr z,waitNone
+        call slideshow.WaitPageOut
         cp "l"
         jr nz,Back
         call toggleSlide
-        jr waitFrame
+        jr waitIn
 waitNone
         call picture.MouseKey
         jr z,waitTimed
+        call slideshow.WaitPageOut
         call picture.Left
         jr nz,backMouse
         call changeColours
-        jr waitFrame
+        jr waitIn
 waitTimed
         call slideshow.Expired
-        jr nc,waitFrame
+        jr nc,waitIn
 slideNext
         ld a,13
 ; Back leaves: Enter (or 0, the Cursor joystick's fire) goes on to the next file, as in QC's viewers, another key back
