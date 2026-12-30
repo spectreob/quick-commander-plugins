@@ -288,12 +288,14 @@ Caps Shift+P packs a file of type `Y` into one of type `z`, start `_Y` (on FAT t
 packed texts and pictures) hand their unpacked data over as type `C`. The plugin unpacks the file into its pages as
 a file (its first 16K at `#C000`, its 16 KiB block k in page k) and gives the data to QC as a file of type `Y` of
 their length (reason 6): a packed module `SONG.P_M` goes on to `FindTune`, then to `PlayPT3`. `UnHrust` reads Hrust
-2 (`hr2`, packed or stored) and Hrust 1 (`HR`) blocks up to 65 535 bytes, in 13K portions from a drive or FAT
-folder. `UnZX0` reads ZX0 streams in 14K portions from the same sources. Elsewhere the first window can supply up to
-13 914 bytes for `UnHrust` or 14 478 for `UnZX0`. The data fit as many pages as QC gives the plugin: 16K on a 128K
+2 (`hr2`, packed or stored) and Hrust 1 (`HR`) blocks up to 65 535 bytes, in 13 312-byte portions through `FnRead`.
+`UnZX0` reads ZX0 streams in 14 080-byte portions through the same call. For an input that cannot use `FnRead`,
+the initial window supplies up to 13 850 bytes for `UnHrust` or 14 476 for `UnZX0`.
+The data fit as many pages as QC gives the plugin: 16K on a 128K
 with resident overlays, 48K on a 128K with overlays on a card, up to 65 535 bytes with four pages or more. Data past
-the pages, a broken stream or no type (`P_`) go on to QC, whose viewers unpack big files themselves. A module of 16K
-unpacks from memory in about 0.3-0.4 s with ZX0, 0.4-0.5 s with Hrust 2, 0.6-0.7 s with Hrust 1. Other packers
+the pages, a broken stream or no type (`P_`) go on to QC, whose viewers unpack big files themselves. The bundled
+`mix16k` samples unpack from memory on a 3.5 MHz model in about 0.29 s with ZX0, 0.36 s with Hrust 2 and 0.45 s with
+Hrust 1 (`TestZx0Time`, `TestHruTime`). Other packers
 (`.tar`, `.gz`, `.xz`) come the same way: a plugin keyed by the
 packer's extension giving the data on as a file of their own type.
 
@@ -462,6 +464,12 @@ that order. It then checks `QPLUGINS.SCL` on RAM disk D or a floppy shown in a p
 On disk the archive contains `MENU.INI` and the plugin files, whose TR-DOS type is a space. QC's disk has the
 complete archive. Without an INI file QC has no plugins to select.
 
+For a plugin of your own on a floppy, rebuild `QPLUGINS.SCL` with an SCL editor and put it on a disk shown in a
+panel. Add your rule to the archive's `MENU.INI`: a separate `USER.INI` on the floppy is not read. Store `MENU.INI`
+as `MENU`, type `I`, with `NI` in the two START bytes. Store the plugin under its name, with a space as its type.
+Each member's LENGTH is its exact byte length, before sector padding. Keep the kit's members if you need them,
+including `MENU` (type space), the plugin that draws the U menu, and any font assets.
+
 ## Rules and keys
 
 Each rule is on a line of its own.
@@ -529,8 +537,8 @@ with hotkeys, other plugins for the file and finally plugins that need no file.
   before loading its body. Plugins for QC 4.20 use version 1 and need a new build for QC 4.30.
 - The pages byte (`plugin.PagesAt`) is the least `ValPages` the plugin can work with, 0 for any. QC checks it before it
   loads the plugin. A plugin that adapts to the pages it finds keeps 0 there and asks `ValPages`. Page 0 counts.
-  A stock 128K has one plugin page with the floppy overlay set and can have three with the full resident set.
-  QHOST48 always has one.
+  A stock 128K has two plugin pages with the floppy overlay set, one with the full overlay set in RAM, and three
+  when it loads overlays from a compatible system `QC.OVR` on a card. QHOST48 always has one.
 - The flags: bit 0 `plugin.FlagPacked` (the builder's), bits 1–3 the kind (`plugin.KindView`, `KindPlay`, `KindRun`,
   `KindEdit`, `KindConvert`, `KindDetect`; 0 not told), bit 4 `plugin.FlagCovers` (a screen over QC's panels, see
   the way back below), bit 5 `plugin.FlagTurbo` (request turbo on entry until exit). Bits 6 and 7 are zero.
@@ -849,23 +857,31 @@ kit's do, gives 0 there.
 
 A plugin can also be written in C with SDCC, version 4.2 or newer. The recipes `build-c` and `build-c-kit` and
 the tests that rebuild a C plugin use SDCC. The examples have been checked with SDCC 4.6.0.
-Ordinary builds take the C binaries included in the repository. Assembler builds can use less space and CPU: Snake, a
-whole game in C (`snake/snake.c`), takes 2949 bytes, and in assembler it takes 1855 and
-about half the time for a step.
+Ordinary builds take the C binaries included in the repository. Snake is a complete game in C (`snake/snake.c`),
+with a 2949-byte binary.
 
 `hello` is written both ways, to compare:
 
 |                       | `hello/hello.asm` | `hello/hello.c` |
 |-----------------------|-------------------|-----------------|
 | lines of the source   | 59                | 34              |
-| the file              | 95 bytes          | 196 bytes       |
-| memory with the stack | 242 bytes         | 358 bytes       |
+| the file              | 95 bytes          | 199 bytes       |
+| memory with the stack | 242 bytes         | 361 bytes       |
 
 Install SDCC with `brew install sdcc` on macOS or `sudo apt install sdcc` on Debian and Ubuntu. For Windows take the
 installer from https://sdcc.sourceforge.net. If `sdcc` is not in `PATH`, give its full name in `SDCC`. Use the
 Z80-enabled distribution with `sdasz80`, `sdar`, and `sdcc` in the same directory.
 Some library calls need SDCC's library sources so the build can compile them without IY. The build also needs Go 1.26
-or newer.
+or newer. From this repository's root, rebuild all C examples, Hello alone, or Snake alone:
+
+```sh
+just build-c
+just build-c out/c hello
+just build-c out/c snake
+```
+
+The results are `out/c/HELLO` and `out/c/SNAKE`. `just build` uses the shipped `snake/SNAKE`; to replace it with
+your C build, use `just build-c-kit snake` and then `just build`.
 
 Your own plugin in five steps:
 
@@ -967,9 +983,10 @@ func TestMine(t *testing.T) {
 
 ## Building
 
-You need Go 1.26 or newer and sjasmplus 1.24 or newer with Lua support. Put `sjasmplus` in `PATH` or name it with
-`SJASMPLUS`. The recipes use `just` and a POSIX shell. They have been checked with just 1.40 and 1.58. On Windows
-use Git for Windows' `sh`. Run the recipes from this repository's root.
+You need [Go 1.26 or newer](https://go.dev/dl/) and
+[sjasmplus 1.24 or newer](https://github.com/z00m128/sjasmplus) with Lua support. Put `sjasmplus` in `PATH` or name
+it with `SJASMPLUS`. The recipes use [just](https://just.systems) and a POSIX shell. They have been checked with
+just 1.40 and 1.58. On Windows use Git for Windows' `sh`. Run the recipes from this repository's root.
 
 ```sh
 just build

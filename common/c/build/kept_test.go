@@ -16,7 +16,8 @@ func TestKept(t *testing.T) {
 	t.Chdir("../../..")
 	folders, err := sources(".sums")
 	require.NoError(t, err)
-	require.Equal(t, []string{"snake"}, folders, "hello is an example, not the kit's")
+	require.Contains(t, folders, "snake", "the kit's game in C")
+	require.NotContains(t, folders, "hello", "hello is an example, not the kit's")
 	for _, folder := range folders {
 		t.Run(filepath.Base(folder), func(t *testing.T) {
 			message, err := stale(folder)

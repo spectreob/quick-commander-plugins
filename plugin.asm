@@ -218,7 +218,8 @@
 ;   ValMusic        QC's settings for playing music (Music*): a music plugin starts with them and puts back what the
 ;                   user changes (QC keeps them)
 ;   ValPages        the plugin's pages for FnPage, at least 1. Page 0 counts. A stock 128K with the floppy overlay
-;                   set has one; with the full resident set it can have three. QHOST48 always has one.
+;                   set has two; with the full overlay set in RAM it has one. Loading overlays from a compatible
+;                   system QC.OVR on a card gives three. QHOST48 always has one.
 ;   ValLongName     Get alone (slow): the file's long name (FAT's; QC's own FAT's alone; the tape's own when the
 ;                   plugin's file is a card's or a stick's tape itself: Enter on a program inside it) copied to the
 ;                   plugin's 256 bytes at HL (in its memory), its characters in QC's font's codes, a 0 after them.

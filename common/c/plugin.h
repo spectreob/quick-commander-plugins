@@ -43,7 +43,7 @@ extern char memoryEnd[];
 // The file QC gives the plugin.
 typedef struct {
 	char name[8];           // padded with spaces
-	char extension[3];      // a TR-DOS file: its type, then spaces
+	char extension[3];      // a TR-DOS file: its type and two extension letters if present, else spaces
 	unsigned length;        // the low 16 bits
 	unsigned char length16; // bits 16..23; the three bytes are #FF for 16M and more
 	unsigned char esx;      // 1: esxDOS can open the file by its name; InPages: the file is in the plugin's pages
@@ -64,7 +64,7 @@ unsigned char qcKey(void);
 // Prints length characters in QC's font at the line 0..23 from x in pixels, 51 characters a line.
 void qcPrint(unsigned char line, unsigned char x, const char *text, unsigned char length);
 
-// The plugin's page at #C000: 0 the file's window, 1 and up to ValPages free ones.
+// The plugin's page at #C000: 0 the file's window, 1..ValPages-1 additional work pages.
 unsigned char qcPage(unsigned char page);
 unsigned char qcPage7(void);        // the second screen at #C000
 unsigned char qcScreenMain(void);   // the main screen shown
@@ -243,7 +243,7 @@ unsigned char qcExtend(unsigned blocks);
 #define PanelFolder          1     // a folder of the SD card or the Gotek's stick
 #define PanelImage           2     // an image's files (TRD, SCL, TAP)
 #define PanelTape            3     // the tape
-#define PanelCanMount        1     // the active panel's medium mounts a disk image (CS+A..D, Space)
+#define PanelCanMount        1     // the active panel's medium mounts a disk image (CS+A..D)
 #define PanelCanTape         2     // it mounts a tape (CS+T)
 #define PanelCanRun          4     // it runs a file as is (Symbol Shift+R)
 #define PanelCanCard         8     // an SD card found (S: its panel)
